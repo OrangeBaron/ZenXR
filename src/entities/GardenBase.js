@@ -31,9 +31,13 @@ import {
 } from '../utils/GardenLayout.js';
 
 // Distanza extra (metri) da tenere dalla riva del laghetto quando si
-// scelgono punti "asciutti" per bonsai e rocce: evita che gli oggetti
-// tocchino visivamente il bordo dell'acqua.
-const POND_SHORE_MARGIN = 0.03;
+// scelgono punti "asciutti" per bonsai e rocce: lascia libero il bordo di
+// sabbia bagnata con ciottoli ed erba da stagno.
+const POND_SHORE_MARGIN = 0.065;
+const SAND_HEIGHT = 0.015;
+
+// Palette naturale di pietre di fiume zen per lo Stone Balancing
+const ROCK_PALETTE = [0x7a7b78, 0x6d747a, 0x8f877b, 0x626461, 0x818379, 0x757068];
 
 /**
  * Base fisica del giardino zen: gestisce costruzione, disposizione casuale
@@ -59,15 +63,21 @@ export class GardenBase {
     this.group = new THREE.Group();
     this.group.visible = false;
 
+    // Quota finale della superficie della sabbia asciutta: calcolata subito così
+    // il laghetto può essere generato prima e guidare lo scavo di vasca e sabbia.
+    this.sandTopY = GARDEN_TRAY_HEIGHT + SAND_HEIGHT;
+
+    if (savedState?.pond) {
+      this.pond = deserializePond(savedState.pond);
+      this.pond.position.y = this.sandTopY + POND_SURFACE_LIFT;
+    } else {
+      this.pond = this._createPondLayout();
+    }
+
     this._buildTray();
     this._buildSand(sandTexture);
     this._buildBambooFence();
 
-    if (savedState?.pond) {
-      this.pond = deserializePond(savedState.pond);
-    } else {
-      this.pond = this._createPondLayout();
-    }
     this.group.add(this.pond);
 
     const pebbles = generatePondPebbles(this.pond, this.sandTopY);
@@ -75,6 +85,8 @@ export class GardenBase {
 
     if (savedState?.bonsai) {
       this.bonsai = deserializeBonsai(savedState.bonsai);
+      // Mantiene il bonsai sempre ancorato alla quota corrente della sabbia (anche dopo cambi di altezza vasca)
+      this.bonsai.position.y = this.sandTopY;
       this.bonsaiPosition = { x: this.bonsai.position.x, z: this.bonsai.position.z };
       this.group.add(this.bonsai);
     } else {
@@ -82,7 +94,9 @@ export class GardenBase {
     }
 
     if (savedState?.rocks?.length) {
-      this._restoreRocks(savedState.rocks);
+      const savedTrayHeight = typeof savedState.trayHeight === 'number' ? savedState.trayHeight : 0.04;
+      const yOffset = GARDEN_TRAY_HEIGHT - savedTrayHeight;
+      this._restoreRocks(savedState.rocks, yOffset);
     } else {
       this._scatterRocks(rockCount);
     }
@@ -102,6 +116,7 @@ export class GardenBase {
   getState() {
     return {
       version: 2,
+      trayHeight: GARDEN_TRAY_HEIGHT,
       pond: serializePond(this.pond),
       rocks: this.rocks.map(serializeRock),
       bonsai: serializeBonsai(this.bonsai),
@@ -117,11 +132,46 @@ export class GardenBase {
       flatShading: true,
     });
 
-    const trayGeometry = new THREE.BoxGeometry(
-      this.width + wallThickness * 2,
-      trayHeight,
-      this.depth + wallThickness * 2
-    );
+    const totalW = this.width + wallThickness * 2;
+    const totalD = this.depth + wallThickness * 2;
+    // Passo da 2 cm: i bordi interni della cornice (±width/2, ±depth/2) cadono comunque
+    // esattamente sulle linee di griglia, risparmiando ~75% di triangoli sulla vasca
+    const segX = Math.max(16, Math.round(totalW / 0.02));
+    const segZ = Math.max(16, Math.round(totalD / 0.02));
+
+    const trayGeometry = new THREE.BoxGeometry(totalW, trayHeight, totalD, segX, 1, segZ);
+
+    // Apriamo la faccia superiore della base in legno SOLO all'interno dell'impronta
+    // del laghetto (mantenendo intatti la cornice esterna di 2 cm, il fondo, i fianchi
+    // e il bounding box completo usato da PhysicsManager per il pavimento fisico).
+    if (this.pond && trayGeometry.index) {
+      const pos = trayGeometry.attributes.position;
+      const norm = trayGeometry.attributes.normal;
+      const oldIdx = trayGeometry.index.array;
+      const kept = [];
+      const innerHalfW = this.width / 2;
+      const innerHalfD = this.depth / 2;
+
+      for (let i = 0; i < oldIdx.length; i += 3) {
+        const a = oldIdx[i];
+        const b = oldIdx[i + 1];
+        const c = oldIdx[i + 2];
+
+        const isTopFace = norm.getY(a) > 0.5 && norm.getY(b) > 0.5 && norm.getY(c) > 0.5;
+        if (isTopFace) {
+          const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+          const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+          if (Math.abs(cx) < innerHalfW && Math.abs(cz) < innerHalfD && isInsidePond(this.pond, cx, cz, 0.014)) {
+            continue;
+          }
+        }
+        kept.push(a, b, c);
+      }
+
+      trayGeometry.setIndex(kept);
+      trayGeometry.computeBoundingBox();
+    }
+
     const tray = new THREE.Mesh(trayGeometry, trayMaterial);
     tray.position.y = trayHeight / 2;
     tray.receiveShadow = true;
@@ -129,22 +179,82 @@ export class GardenBase {
     tray.userData.physics = {
       type: 'kinematicPositionBased',
       shape: 'tray',
-      wallHeight: 1.0,
+      hasCustomFloor: true,
+      // Piano piatto ad attrito 0 dedicato solo al rastrello (7 mm sotto la sabbia:
+      // impedisce ai denti di sprofondare nella vasca lasciandoli scorrere fluidissimi)
+      rakeFloorY: this.sandTopY - 0.007,
+      wallHeight: 1.15,
       wallThickness: 0.05,
       wallGroups: 0x00020001
     };
     this.group.add(tray);
 
-    // Quota della superficie della sabbia: usata anche per bambù, bonsai e rocce.
-    this.sandTopY = trayHeight;
+    this._buildPondDepthCloak(totalW, totalD);
   }
 
   /**
-   * Costruisce il blocco di sabbia e applica la texture di bump se presente.
+   * Maschera di occlusione nello Z-buffer (colorWrite: false, FrontSide) posta
+   * sotto la vasca da 4 cm (da y = +0.002 m fino a y = -0.22 m, con lato
+   * superiore APERTO): vista dall'esterno o di fianco nasconde completamente la
+   * porzione immersa del fondale del laghetto e i sassi affondati (lasciando
+   * visibile il tavolo reale in passthrough), mentre guardando dall'alto
+   * attraverso lo specchio d'acqua le facce interne vengono scartate dal
+   * backface culling rivelando l'intera profondità del laghetto.
+   */
+  _buildPondDepthCloak(totalW, totalD) {
+    const cloakH = 0.222;
+    const cloakTopY = 0.002;
+    const hw = totalW / 2 - 0.001;
+    const hd = totalD / 2 - 0.001;
+    const yTop = cloakTopY;
+    const yBot = cloakTopY - cloakH;
+
+    // 4 pareti esterne (FrontSide verso l'esterno) + fondo inferiore (FrontSide verso -Y);
+    // faccia superiore intenzionalmente ASSENTE (portale aperto verso il laghetto).
+    const positions = [
+      // +Z (fronte)
+      -hw, yBot,  hd,   hw, yBot,  hd,   hw, yTop,  hd,  -hw, yTop,  hd,
+      // -Z (retro)
+       hw, yBot, -hd,  -hw, yBot, -hd,  -hw, yTop, -hd,   hw, yTop, -hd,
+      // +X (destra)
+       hw, yBot,  hd,   hw, yBot, -hd,   hw, yTop, -hd,   hw, yTop,  hd,
+      // -X (sinistra)
+      -hw, yBot, -hd,  -hw, yBot,  hd,  -hw, yTop,  hd,  -hw, yTop, -hd,
+      // -Y (fondo verso il basso)
+      -hw, yBot, -hd,   hw, yBot, -hd,   hw, yBot,  hd,  -hw, yBot,  hd,
+    ];
+    const indices = [
+       0,  1,  2,   0,  2,  3,
+       4,  5,  6,   4,  6,  7,
+       8,  9, 10,   8, 10, 11,
+      12, 13, 14,  12, 14, 15,
+      16, 17, 18,  16, 18, 19,
+    ];
+
+    const cloakGeo = new THREE.BufferGeometry();
+    cloakGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    cloakGeo.setIndex(indices);
+    cloakGeo.computeVertexNormals();
+
+    const cloakMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true,
+      side: THREE.FrontSide,
+    });
+
+    const cloakMesh = new THREE.Mesh(cloakGeo, cloakMat);
+    cloakMesh.renderOrder = -1;
+    cloakMesh.userData.kind = 'pond_occlusion_cloak';
+    this.group.add(cloakMesh);
+  }
+
+  /**
+   * Costruisce il blocco di sabbia, ritaglia l'apertura organica del laghetto
+   * sotto la fascia di sabbia bagnata e applica la texture di bump dinamica.
    * @param {THREE.Texture|null} sandTexture
    */
   _buildSand(sandTexture) {
-    const sandHeight = 0.015;
+    const sandHeight = SAND_HEIGHT;
     
     const matProperties = {
       map: sandBaseTexture, // Usiamo la texture granulosa condivisa
@@ -170,18 +280,105 @@ export class GardenBase {
 
     const sandMaterial = new THREE.MeshStandardMaterial(matProperties);
 
-    const sandGeometry = new THREE.BoxGeometry(this.width, sandHeight, this.depth, 200, 1, 200);
+    // Griglia isotropa ~5.5 mm x 5.5 mm (180x126 invece di 200x200) e rimozione
+    // della faccia inferiore completamente nascosta sotto la sabbia: ~5x meno triangoli su Quest 3
+    const sandGeometry = new THREE.BoxGeometry(this.width, sandHeight, this.depth, 180, 1, 126);
+
+    // Ritagliamo la faccia inferiore (invisibile) e i triangoli della sabbia asciutta
+    // che ricadono nel bacino del laghetto (+0.011 m, sotto la cresta della sabbia bagnata).
+    if (sandGeometry.index) {
+      const pos = sandGeometry.attributes.position;
+      const norm = sandGeometry.attributes.normal;
+      const oldIdx = sandGeometry.index.array;
+      const kept = [];
+
+      for (let i = 0; i < oldIdx.length; i += 3) {
+        const a = oldIdx[i];
+        const b = oldIdx[i + 1];
+        const c = oldIdx[i + 2];
+
+        // Scarta la faccia inferiore della sabbia (poggia chiusa sulla vasca in legno)
+        if (norm.getY(a) < -0.5 && norm.getY(b) < -0.5 && norm.getY(c) < -0.5) {
+          continue;
+        }
+
+        if (this.pond) {
+          const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+          const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+          if (isInsidePond(this.pond, cx, cz, 0.011)) {
+            continue;
+          }
+        }
+
+        kept.push(a, b, c);
+      }
+
+      sandGeometry.setIndex(kept);
+    }
     
     // TRUCCO OBBLIGATORIO PER THREE.JS: Copiamo le UV nel canale uv2 per far funzionare l'aoMap
     sandGeometry.setAttribute('uv2', new THREE.BufferAttribute(sandGeometry.attributes.uv.array, 2));
     
     this.sand = new THREE.Mesh(sandGeometry, sandMaterial);
-    this.sand.position.y = this.sandTopY + sandHeight / 2;
+    this.sand.position.y = GARDEN_TRAY_HEIGHT + sandHeight / 2;
     this.sand.receiveShadow = true;
     this.sand.castShadow = true; 
     this.group.add(this.sand);
 
-    this.sandTopY += sandHeight;
+    this._buildSandPhysicsFloor();
+  }
+
+  /**
+   * Costruisce un piano fisico leggero (trimesh invisibile) posto 3.5 mm sotto
+   * la superficie visiva della sabbia asciutta e aperto esattamente in
+   * corrispondenza del laghetto: così i sassi affondano solo leggermente nella
+   * sabbia (lasciando un'impronta realistica) e possono invece affondare
+   * liberamente nell'acqua fino al fondale scolpito.
+   */
+  _buildSandPhysicsFloor() {
+    const segX = 50;
+    const segZ = 35;
+    const floorGeo = new THREE.PlaneGeometry(this.width, this.depth, segX, segZ);
+    floorGeo.rotateX(-Math.PI / 2);
+
+    if (this.pond && floorGeo.index) {
+      const pos = floorGeo.attributes.position;
+      const oldIdx = floorGeo.index.array;
+      const kept = [];
+
+      for (let i = 0; i < oldIdx.length; i += 3) {
+        const a = oldIdx[i];
+        const b = oldIdx[i + 1];
+        const c = oldIdx[i + 2];
+        const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+        const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+
+        // Apertura leggermente più ampia (+0.015 m): coperta con ampio margine dal
+        // collider trimesh della fascia di sabbia bagnata (che arriva fino a ~+0.043 m).
+        if (!isInsidePond(this.pond, cx, cz, 0.015)) {
+          kept.push(a, b, c);
+        }
+      }
+      floorGeo.setIndex(kept);
+    }
+
+    const floorMat = new THREE.MeshBasicMaterial({ visible: false });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.visible = false;
+    floorMesh.position.y = this.sandTopY - 0.0035;
+    floorMesh.userData = {
+      kind: 'sand_physics_floor',
+      physics: {
+        type: 'kinematicPositionBased',
+        shape: 'trimesh',
+        friction: 0.85,
+        restitution: 0.05,
+        // Esclude il gruppo 0x0004 (rastrello) così i denti scorrono fluidi nella sabbia
+        // senza incastrarsi sugli spigoli del trimesh, mantenendo piene collisioni con i sassi.
+        collisionGroups: 0x0001FFFB,
+      },
+    };
+    this.group.add(floorMesh);
   }
 
   _buildBambooFence() {
@@ -262,14 +459,15 @@ export class GardenBase {
         avoidRadius: centerExclusionRadius,
       });
 
-      const radius = 0.02 + Math.random() * 0.025;
+      const radius = 0.022 + Math.random() * 0.024;
+      const rockColor = ROCK_PALETTE[Math.floor(Math.random() * ROCK_PALETTE.length)];
       const rock = createRock({
         radius,
-        detail: Math.random() > 0.5 ? 1 : 0,
-        color: 0x8d8d86,
+        detail: 3,
+        color: rockColor,
       });
 
-      rock.position.set(x, this.sandTopY + radius * 1.5, z);
+      rock.position.set(x, this.sandTopY + radius * 1.1, z);
       rock.rotation.set(
         Math.random() * Math.PI,
         Math.random() * Math.PI,
@@ -282,9 +480,18 @@ export class GardenBase {
     }
   }
 
-  _restoreRocks(rocksState) {
+  _restoreRocks(rocksState, yOffset = 0) {
     for (const rockState of rocksState) {
       const rock = deserializeRock(rockState);
+      if (yOffset !== 0) {
+        rock.position.y += yOffset;
+      }
+      const inPond = this.pond && isInsidePond(this.pond, rock.position.x, rock.position.z, 0.01);
+      if (!inPond && rock.position.y < this.sandTopY - 0.015) {
+        rock.position.y = this.sandTopY + (rock.userData.radius || 0.03);
+      } else if (inPond && rock.position.y < this.sandTopY - 0.22) {
+        rock.position.y = this.sandTopY - 0.12;
+      }
       this.group.add(rock);
       this.rocks.push(rock);
     }

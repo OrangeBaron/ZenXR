@@ -6,6 +6,7 @@ export class SandSurfaceManager {
     this.renderer = renderer;
     this.resolution = resolution;
     this.baseColor = new THREE.Color(0xffffff);
+    this._oldClearColor = new THREE.Color();
 
     const options = {
       minFilter: THREE.LinearFilter,
@@ -29,6 +30,7 @@ export class SandSurfaceManager {
 
     this._setupBackground();
     this._setupBrush();
+    this._setupImprintBrush();
     this.clear();
   }
 
@@ -85,15 +87,65 @@ export class SandSurfaceManager {
     this._dummy = new THREE.Object3D();
   }
 
+  /**
+   * Pennello radiale "a pennarello" (MinEquation) per le impronte e il disegno
+   * con i sassi: abbassa dolcemente la sabbia toccata senza sovrascrivere solchi
+   * più profondi e senza accumulare artefatti sui punti sovrapposti.
+   */
+  _setupImprintBrush() {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+
+    // Sfondo bianco pieno (1.0): con MinEquation lascia intatta la sabbia circostante
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+
+    const half = size / 2;
+    const gradient = ctx.createRadialGradient(half, half, 0, half, half, half - 1);
+    gradient.addColorStop(0.0, '#0a0a0a');
+    gradient.addColorStop(0.46, '#1e1e1e');
+    gradient.addColorStop(0.76, '#8a8a8a');
+    gradient.addColorStop(1.0, '#ffffff');
+
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(half, half, half - 1, 0, Math.PI * 2);
+    ctx.fill();
+
+    const imprintTexture = new THREE.CanvasTexture(canvas);
+    imprintTexture.minFilter = THREE.LinearFilter;
+    imprintTexture.magFilter = THREE.LinearFilter;
+
+    this.imprintMaterial = new THREE.MeshBasicMaterial({
+      map: imprintTexture,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MinEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const imprintGeo = new THREE.PlaneGeometry(1, 1);
+    this.maxImprints = 256;
+    this.imprintBrush = new THREE.InstancedMesh(imprintGeo, this.imprintMaterial, this.maxImprints);
+    this.imprintBrush.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.imprintBrush.visible = false;
+    this.scene.add(this.imprintBrush);
+  }
+
   getTexture() {
     return this.targetA.texture;
   }
 
   clear() {
     const currentRenderTarget = this.renderer.getRenderTarget();
-    const oldClearColor = new THREE.Color();
     const oldClearAlpha = this.renderer.getClearAlpha();
-    this.renderer.getClearColor(oldClearColor);
+    this.renderer.getClearColor(this._oldClearColor);
 
     const xrEnabled = this.renderer.xr.enabled;
     this.renderer.xr.enabled = false;
@@ -106,7 +158,7 @@ export class SandSurfaceManager {
     this.renderer.clear();
 
     this.renderer.setRenderTarget(currentRenderTarget);
-    this.renderer.setClearColor(oldClearColor, oldClearAlpha);
+    this.renderer.setClearColor(this._oldClearColor, oldClearAlpha);
 
     this.renderer.xr.enabled = xrEnabled;
   }
@@ -115,9 +167,8 @@ export class SandSurfaceManager {
     if (!segments || segments.length === 0) return;
 
     const currentRenderTarget = this.renderer.getRenderTarget();
-    const oldClearColor = new THREE.Color();
     const oldClearAlpha = this.renderer.getClearAlpha();
-    this.renderer.getClearColor(oldClearColor);
+    this.renderer.getClearColor(this._oldClearColor);
 
     const xrEnabled = this.renderer.xr.enabled;
     this.renderer.xr.enabled = false;
@@ -133,11 +184,13 @@ export class SandSurfaceManager {
     // Disegna lo sfondo
     this.bgMesh.visible = true;
     this.brush.visible = false;
+    this.imprintBrush.visible = false;
     this.renderer.render(this.scene, this.camera);
     
     // Disegna i nastri (Ribbon)
     this.bgMesh.visible = false;
     this.brush.visible = true;
+    this.imprintBrush.visible = false;
     
     // Limitiamo il numero di segmenti al massimo consentito per sicurezza
     const count = Math.min(segments.length, this.maxStrokes);
@@ -174,9 +227,73 @@ export class SandSurfaceManager {
     this.renderer.autoClear = true;
     
     this.renderer.setRenderTarget(currentRenderTarget);
-    this.renderer.setClearColor(oldClearColor, oldClearAlpha);
+    this.renderer.setClearColor(this._oldClearColor, oldClearAlpha);
     this.renderer.xr.enabled = xrEnabled;
     
+    const temp = this.targetA;
+    this.targetA = this.targetB;
+    this.targetB = temp;
+  }
+
+  /**
+   * Imprime una o più impronte morbide circolari/ellittiche nella sabbia
+   * (usato dai sassi appoggiati o trascinati come "pennarello").
+   * @param {Array<{x:number, z:number, diameterX:number, diameterZ?:number, rotation?:number}>} imprints
+   */
+  drawImprints(imprints) {
+    if (!imprints || imprints.length === 0) return;
+
+    const currentRenderTarget = this.renderer.getRenderTarget();
+    const oldClearAlpha = this.renderer.getClearAlpha();
+    this.renderer.getClearColor(this._oldClearColor);
+
+    const xrEnabled = this.renderer.xr.enabled;
+    this.renderer.xr.enabled = false;
+
+    this.bgMaterial.map = this.targetA.texture;
+
+    this.renderer.setRenderTarget(this.targetB);
+    this.renderer.setClearColor(this.baseColor, 1.0);
+
+    this.renderer.autoClear = false;
+    this.renderer.clear();
+
+    // 1. Copia lo stato precedente della sabbia
+    this.bgMesh.visible = true;
+    this.brush.visible = false;
+    this.imprintBrush.visible = false;
+    this.renderer.render(this.scene, this.camera);
+
+    // 2. Applica tutte le impronte in un singolo draw call con MinEquation
+    this.bgMesh.visible = false;
+    this.brush.visible = false;
+    this.imprintBrush.visible = true;
+
+    const count = Math.min(imprints.length, this.maxImprints);
+    this.imprintBrush.count = count;
+
+    for (let i = 0; i < count; i++) {
+      const imp = imprints[i];
+      const dx = imp.diameterX;
+      const dz = imp.diameterZ ?? dx;
+
+      this._dummy.position.set(imp.x, -imp.z, 0);
+      this._dummy.rotation.set(0, 0, imp.rotation || 0);
+      this._dummy.scale.set(dx, dz, 1);
+      this._dummy.updateMatrix();
+      this.imprintBrush.setMatrixAt(i, this._dummy.matrix);
+    }
+
+    this.imprintBrush.instanceMatrix.needsUpdate = true;
+    this.renderer.render(this.scene, this.camera);
+
+    this.imprintBrush.visible = false;
+    this.renderer.autoClear = true;
+
+    this.renderer.setRenderTarget(currentRenderTarget);
+    this.renderer.setClearColor(this._oldClearColor, oldClearAlpha);
+    this.renderer.xr.enabled = xrEnabled;
+
     const temp = this.targetA;
     this.targetA = this.targetB;
     this.targetB = temp;
@@ -259,6 +376,7 @@ export class SandSurfaceManager {
       this.renderer.clear();
       this.bgMesh.visible = true;
       this.brush.visible = false;
+      this.imprintBrush.visible = false;
       this.renderer.render(this.scene, this.camera);
 
       this.renderer.setRenderTarget(this.targetB);

@@ -64,13 +64,28 @@ export class PhysicsManager {
   _createColliderDesc(mesh, phys, localPos = null, localQuat = null) {
     let colliderDesc = null;
     if (phys.shape === 'convexHull') {
-      const positions = new Float32Array(serializeGeometryPositions(mesh.geometry));
+      const positions = phys.hullPoints || new Float32Array(serializeGeometryPositions(mesh.geometry));
       colliderDesc = RAPIER.ColliderDesc.convexHull(positions);
     } else if (phys.shape === 'cuboid') {
       const [hx, hy, hz] = phys.extents;
       colliderDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz);
     } else if (phys.shape === 'cylinder') {
       colliderDesc = RAPIER.ColliderDesc.cylinder(phys.halfHeight, phys.radius);
+    } else if (phys.shape === 'trimesh') {
+      const posAttr = mesh.geometry.attributes.position;
+      if (posAttr && posAttr.count >= 3) {
+        const vertices = new Float32Array(posAttr.array);
+        let indices;
+        if (mesh.geometry.index) {
+          indices = new Uint32Array(mesh.geometry.index.array);
+        } else {
+          indices = new Uint32Array(posAttr.count);
+          for (let i = 0; i < posAttr.count; i++) indices[i] = i;
+        }
+        if (indices.length >= 3) {
+          colliderDesc = RAPIER.ColliderDesc.trimesh(vertices, indices);
+        }
+      }
     }
     if (colliderDesc) {
       // Calcolo offset di traslazione
@@ -102,12 +117,14 @@ export class PhysicsManager {
             .setRotation(this._worldQuat)
             .setLinearDamping(phys.linearDamping || 0.0)
             .setAngularDamping(phys.angularDamping || 0.0);
+    if (phys.ccdEnabled) bodyDesc.setCcdEnabled(phys.ccdEnabled);
     const rigidBody = this.world.createRigidBody(bodyDesc);
     const colliderDesc = this._createColliderDesc(mesh, phys);
     if (colliderDesc) {
       if (phys.density) colliderDesc.setDensity(phys.density);
       if (phys.friction) colliderDesc.setFriction(phys.friction);
       if (phys.restitution) colliderDesc.setRestitution(phys.restitution);
+      if (phys.collisionGroups !== undefined) colliderDesc.setCollisionGroups(phys.collisionGroups);
       this.world.createCollider(colliderDesc, rigidBody);
     }
     this.meshBodyMap.set(mesh, rigidBody);
@@ -189,22 +206,42 @@ export class PhysicsManager {
     this.gardenLimits = {
       hx: hx - 0.02,
       hz: hz - 0.02,
-      minY: mesh.position.y + hy
+      minY: mesh.position.y + hy,
+      waterLevelY: mesh.position.y + hy + 0.011
     };
     const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased()
       .setTranslation(this._worldPos.x, this._worldPos.y, this._worldPos.z)
       .setRotation(this._worldQuat);
       
     const rigidBody = this.world.createRigidBody(bodyDesc);
-    const floorCollider = RAPIER.ColliderDesc.cuboid(hx, hy, hz);
-    this.world.createCollider(floorCollider, rigidBody);
+    if (!phys.hasCustomFloor) {
+      const floorCollider = RAPIER.ColliderDesc.cuboid(hx, hy, hz);
+      this.world.createCollider(floorCollider, rigidBody);
+    } else if (typeof phys.rakeFloorY === 'number') {
+      // Piano singolo piatto e ad attrito ZERO dedicato ESCLUSIVAMENTE al rastrello
+      // (bit 3 = 0x0008, filtro bit 2 = 0x0004): ferma i denti sul fondo della sabbia
+      // senza mai impuntarli sui triangoli del trimesh e senza bloccare i sassi sul laghetto.
+      const rakeHalfH = Math.max(0.01, phys.rakeFloorY / 2);
+      const localCenterY = rakeHalfH - mesh.position.y;
+      const rakeFloor = RAPIER.ColliderDesc.cuboid(hx, rakeHalfH, hz)
+        .setTranslation(0, localCenterY, 0)
+        .setFriction(0.0)
+        .setRestitution(0.0)
+        .setCollisionGroups(0x00080004);
+      if (RAPIER.CoefficientCombineRule) {
+        rakeFloor.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+      }
+      this.world.createCollider(rakeFloor, rigidBody);
+    }
     const wallGroups = phys.wallGroups || 0x00020001;
     const wallH = phys.wallHeight || 1.0;
     const wallT = phys.wallThickness || 0.05;
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(-hx - wallT, wallH, 0).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(hx + wallT, wallH, 0).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallH, -hz - wallT).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallH, hz + wallT).setCollisionGroups(wallGroups), rigidBody);
+    // Le pareti scendono sotto la base per contenere anche i sassi affondati nel laghetto
+    const wallCenterY = wallH - 0.28;
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(-hx - wallT, wallCenterY, 0).setCollisionGroups(wallGroups), rigidBody);
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(hx + wallT, wallCenterY, 0).setCollisionGroups(wallGroups), rigidBody);
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, -hz - wallT).setCollisionGroups(wallGroups), rigidBody);
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, hz + wallT).setCollisionGroups(wallGroups), rigidBody);
     this.meshBodyMap.set(mesh, rigidBody);
   }
 
@@ -217,6 +254,18 @@ export class PhysicsManager {
         body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
       }
       body.setGravityScale(0, true);
+      body._restTime = 0;
+      body.wakeUp();
+      // Se si afferra una roccia (es. da una torre in equilibrio), sveglia le altre rocce
+      // così eventuali pietre appoggiate sopra reagiscono subito alla gravità
+      if (mesh.userData?.kind === 'rock') {
+        for (const [m, b] of this.meshBodyMap) {
+          if (m.userData?.kind === 'rock' && b !== body) {
+            b._restTime = 0;
+            b.wakeUp();
+          }
+        }
+      }
       
       const offsetQuat = new THREE.Quaternion();
       if (handQuat && mesh !== this.rakeMesh) {
@@ -237,6 +286,8 @@ export class PhysicsManager {
         body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       } else {
         body.setGravityScale(1.0, true);
+        body._inWater = false;
+        body._restTime = 0;
       }
       this.grabbedObjects.delete(mesh);
       body.wakeUp();
@@ -315,7 +366,7 @@ export class PhysicsManager {
     if (this._worldPos.z < -this.gardenLimits.hz) { this._worldPos.z = -this.gardenLimits.hz; oob = true; }
     if (this._worldPos.z > this.gardenLimits.hz) { this._worldPos.z = this.gardenLimits.hz; oob = true; }
     
-    if (this._worldPos.y < this.gardenLimits.minY - 0.2) {
+    if (this._worldPos.y < this.gardenLimits.minY - 0.30) {
       this._worldPos.y = this.gardenLimits.minY + 0.1;
       oob = true;
     }
@@ -340,6 +391,9 @@ export class PhysicsManager {
     
     for (const [mesh, body] of this.meshBodyMap) {
       if (body.bodyType() === RAPIER.RigidBodyType.Dynamic) {
+        // I corpi già addormentati non vanno toccati: zero tremolii e zero lavoro inutile
+        if (body.isSleeping()) continue;
+
         const t = body.translation();
         const r = body.rotation();
         
@@ -351,6 +405,40 @@ export class PhysicsManager {
           mesh.parent.getWorldQuaternion(this._parentQuat);
           this._worldQuat.premultiply(this._parentQuat.invert());
           this._enforceGardenLimits(mesh, body);
+
+          // Resistenza idrodinamica dolce + addormentamento pulito a riposo per i sassi
+          if (this.gardenLimits && mesh.userData?.kind === 'rock' && !this.grabbedObjects.has(mesh)) {
+            const isSubmerged = this._worldPos.y < this.gardenLimits.waterLevelY - 0.005;
+            if (isSubmerged !== !!body._inWater) {
+              body._inWater = isSubmerged;
+              const phys = mesh.userData.physics;
+              if (isSubmerged) {
+                body.setGravityScale(0.42, true);
+                body.setLinearDamping(2.8);
+                body.setAngularDamping(2.0);
+              } else {
+                body.setGravityScale(phys?.gravityScale ?? 1.0, true);
+                body.setLinearDamping(phys?.linearDamping || 0.6);
+                body.setAngularDamping(phys?.angularDamping || 0.65);
+              }
+            }
+
+            // Rilevamento riposo: spegne micro-oscillazioni residue dei sassi fermi
+            const lv = body.linvel();
+            const av = body.angvel();
+            const linSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z;
+            const angSq = av.x * av.x + av.y * av.y + av.z * av.z;
+            if (linSq < 0.00032 && angSq < 0.025 && Math.abs(lv.y) < 0.012) {
+              body._restTime = (body._restTime || 0) + dt;
+              if (body._restTime > 0.28) {
+                body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+                body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+                body.sleep();
+              }
+            } else {
+              body._restTime = 0;
+            }
+          }
         }
         
         mesh.position.copy(this._worldPos);
@@ -358,8 +446,24 @@ export class PhysicsManager {
       } else if (body.bodyType() === RAPIER.RigidBodyType.KinematicPositionBased) {
         mesh.getWorldPosition(this._worldPos);
         mesh.getWorldQuaternion(this._worldQuat);
-        body.setNextKinematicTranslation(this._worldPos);
-        body.setNextKinematicRotation(this._worldQuat);
+
+        // Aggiorna Rapier solo se il corpo cinematico si è davvero spostato (> 1.5 mm / 0.15°):
+        // evita che il micro-rumore dell'ancora WebXR svegli e faccia tremolare i sassi ad ogni frame.
+        if (!body._lastPos) {
+          body._lastPos = this._worldPos.clone();
+          body._lastQuat = this._worldQuat.clone();
+          body.setNextKinematicTranslation(this._worldPos);
+          body.setNextKinematicRotation(this._worldQuat);
+        } else {
+          const movedSq = body._lastPos.distanceToSquared(this._worldPos);
+          const rotDot = Math.abs(body._lastQuat.dot(this._worldQuat));
+          if (movedSq > 0.00000225 || rotDot < 0.999996) {
+            body._lastPos.copy(this._worldPos);
+            body._lastQuat.copy(this._worldQuat);
+            body.setNextKinematicTranslation(this._worldPos);
+            body.setNextKinematicRotation(this._worldQuat);
+          }
+        }
       }
     }
   }

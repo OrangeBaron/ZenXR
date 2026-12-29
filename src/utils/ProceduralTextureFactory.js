@@ -238,3 +238,50 @@ function createGongTexture() {
   return texture;
 }
 export const gongBaseTexture = createGongTexture();
+
+// ============================================================================
+// MUSCHIO VELLUTATO (ROCCE ZEN)
+// ============================================================================
+function createMossTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  // Base neutra chiara: il colore reale del muschio viene modulato dai vertex colors
+  ctx.fillStyle = '#c8d1b8';
+  ctx.fillRect(0, 0, size, size);
+
+  // Grumi morbidi organici (cuscinetti spugnosi del muschio giapponese)
+  ctx.filter = 'blur(3px)';
+  for (let i = 0; i < 120; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = 4 + Math.random() * 12;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = Math.random() > 0.45
+      ? 'rgba(255, 255, 240, 0.28)'
+      : 'rgba(40, 55, 20, 0.28)';
+    ctx.fill();
+  }
+  ctx.filter = 'none';
+
+  // Micro-porosità vellutata per il bumpMap a distanza ravvicinata
+  for (let i = 0; i < 28000; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const isBright = Math.random() > 0.52;
+    ctx.fillStyle = isBright ? 'rgba(255, 255, 235, 0.35)' : 'rgba(25, 38, 12, 0.38)';
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.anisotropy = 4;
+  return texture;
+}
+export const mossBaseTexture = createMossTexture();

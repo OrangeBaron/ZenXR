@@ -68,16 +68,24 @@ export class GongInteractionManager {
     // Impediamo ulteriori interazioni fisiche sul gong portando il cooldown all'infinito
     this.lastGongHitTime = Infinity;
 
-    // Attraversiamo TUTTI gli oggetti del giardino per farli svanire
+    // Attraversiamo TUTTI gli oggetti del giardino per farli svanire (una sola volta per materiale condiviso)
+    const fadedMaterials = new Set();
     this.gardenGroup.traverse((child) => {
-      if (child.isMesh && child.material) {
-        child.material.transparent = true;
-        child.material.needsUpdate = true;
-        
-        new TWEEN.Tween(child.material)
-          .to({ opacity: 0 }, 1500)
-          .easing(TWEEN.Easing.Quadratic.Out)
-          .start();
+      if (child.isMesh && child.visible && child.material) {
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        materials.forEach((mat) => {
+          if (!mat || fadedMaterials.has(mat)) return;
+          if (mat.colorWrite === false || mat.visible === false) return;
+          fadedMaterials.add(mat);
+
+          mat.transparent = true;
+          mat.needsUpdate = true;
+
+          new TWEEN.Tween(mat)
+            .to({ opacity: 0 }, 1500)
+            .easing(TWEEN.Easing.Quadratic.Out)
+            .start();
+        });
       }
     });
 

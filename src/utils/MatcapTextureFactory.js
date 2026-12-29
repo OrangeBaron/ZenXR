@@ -7,15 +7,23 @@
  */
 import * as THREE from 'three';
 
+// Cache singleton globale delle texture matcap: evita leak di VRAM ad ogni reset del giardino
+// (poiché DisposeUtils non distrugge le texture condivise) e deduplica colori identici tra entità.
+const matcapCache = new Map();
+
 /**
- * Crea una texture matcap procedurale da usare come mappa di illuminazione
- * statica su materiali low-poly, evitando il caricamento di asset esterni.
+ * Crea (o restituisce dalla cache condivisa) una texture matcap procedurale da
+ * usare come mappa di illuminazione statica su materiali low-poly/stilizzati.
  *
  * @param {number} baseColorHex Colore base in esadecimale (es. 0x8d8d86).
  * @param {number} [size=128] Lato in pixel della texture quadrata generata.
  * @returns {THREE.CanvasTexture} Texture matcap pronta per l'uso in un MeshMatcapMaterial.
  */
 export function createMatcapTexture(baseColorHex, size = 128) {
+  const cacheKey = `${baseColorHex}_${size}`;
+  const cached = matcapCache.get(cacheKey);
+  if (cached) return cached;
+
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -43,5 +51,6 @@ export function createMatcapTexture(baseColorHex, size = 128) {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  matcapCache.set(cacheKey, texture);
   return texture;
 }

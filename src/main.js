@@ -20,6 +20,7 @@ import { PlacementPreview } from './entities/PlacementPreview.js';
 import { clearGardenState } from './utils/SaveSystem.js';
 import { GongInteractionManager } from './core/GongInteractionManager.js';
 import { RakeInteractionManager } from './core/RakeInteractionManager.js';
+import { RockSandInteractionManager } from './core/RockSandInteractionManager.js';
 import { GardenLifecycleManager } from './core/GardenLifecycleManager.js';
 import { MatchInteractionManager } from './core/MatchInteractionManager.js';
 import { IncenseManager } from './core/IncenseManager.js';
@@ -181,6 +182,12 @@ async function bootstrap() {
     stateManager
   });
 
+  const rockSandManager = new RockSandInteractionManager({
+    garden,
+    sandSurfaceManager,
+    stateManager
+  });
+
   const matchManager = new MatchInteractionManager({
     scene: sceneManager.scene,
     garden: garden,
@@ -219,6 +226,7 @@ async function bootstrap() {
     handTrackingManager,
     leafFallManager,
     rakeManager,
+    rockSandManager,
     matchManager,
     incenseManager,
     onPhysicsRestart: () => {
@@ -242,6 +250,7 @@ async function bootstrap() {
     physicsManager.update();
     leafFallManager.update(pose);
     rakeManager.update();
+    rockSandManager.update();
     matchManager.update(pose);
     incenseManager.update();
 

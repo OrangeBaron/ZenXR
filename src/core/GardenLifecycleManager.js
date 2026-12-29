@@ -80,6 +80,7 @@ export class GardenLifecycleManager {
     for (const system of this.systems) {
       if (system._heldLeaves) system._heldLeaves.clear();
       if (system._heldObjects) system._heldObjects.clear();
+      if (system._rockStates) system._rockStates.clear();
     }
 
     // 3. Genera il NUOVO giardino (fresco e casuale)
@@ -111,19 +112,35 @@ export class GardenLifecycleManager {
     }
 
     // 7. Effetto di Dissolvenza in Entrata (Fade-In) per il nuovo giardino
+    // Deduplichiamo i materiali condivisi (es. corteccia bonsai, bambù, rastrello, gong)
+    // così ognuno viene animato una sola volta e al termine torna opaco (`transparent = false`).
+    const animatedMaterials = new Set();
     this.garden.group.traverse((child) => {
-      if (child.isMesh && child.material) {
-        // Gestione array di materiali se presenti
+      if (child.isMesh && child.visible && child.material) {
         const materials = Array.isArray(child.material) ? child.material : [child.material];
-        
-        materials.forEach(mat => {
+
+        materials.forEach((mat) => {
+          if (!mat || animatedMaterials.has(mat)) return;
+          // Non alteriamo mai le maschere Z-buffer (colorWrite: false) o i materiali invisibili
+          if (mat.colorWrite === false || mat.visible === false) return;
+          animatedMaterials.add(mat);
+
+          const wasTransparent = mat.transparent;
+          const targetOpacity = mat.userData?.targetOpacity ?? (wasTransparent ? mat.opacity : 1);
           mat.transparent = true;
-          mat.needsUpdate = true; // Essenziale affinché Three.js ricompili lo shader abilitando la trasparenza
           mat.opacity = 0;
-          
+          mat.needsUpdate = true; // Essenziale affinché Three.js ricompili lo shader abilitando la trasparenza
+
           new TWEEN.Tween(mat)
-            .to({ opacity: 1 }, 1500)
+            .to({ opacity: targetOpacity }, 1500)
             .easing(TWEEN.Easing.Quadratic.Out)
+            .onComplete(() => {
+              mat.opacity = targetOpacity;
+              if (!wasTransparent) {
+                mat.transparent = false;
+                mat.needsUpdate = true;
+              }
+            })
             .start();
         });
       }

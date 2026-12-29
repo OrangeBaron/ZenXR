@@ -45,15 +45,165 @@ function createBarkMaterial({ vertexColors = true } = {}) {
   });
 }
 
-function createLeafMaterial(color) {
+function createGreenFoliageMaterial() {
   return new THREE.MeshMatcapMaterial({
     matcap: LEAF_MATCAP,
     map: leafBaseTexture,
     bumpMap: leafBaseTexture,
-    bumpScale: 0.006,
-    flatShading: true,
+    bumpScale: 0.0035,
+    flatShading: false,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
+}
+
+function createDryLeafMaterial(color) {
+  return new THREE.MeshMatcapMaterial({
+    matcap: LEAF_MATCAP,
+    map: leafBaseTexture,
+    bumpMap: leafBaseTexture,
+    bumpScale: 0.0045,
+    flatShading: false,
+    vertexColors: true,
+    side: THREE.DoubleSide,
     color,
   });
+}
+
+/**
+ * Costruisce la geometria botanica scolpita di una fogliolina di bonsai:
+ * profilo ovato-lanceolato con piccolo picciolo, curvatura longitudinale
+ * organica, nervatura centrale a V (coppa morbida), punta affusolata e
+ * normali lisce. Se `curled` è true, genera una foglia secca arricciata
+ * centrata sul baricentro per la presa pinch e la caduta in LeafFallManager.
+ */
+function createBotanicalLeafGeometry({ curled = false } = {}) {
+  const length = curled ? 0.028 : 0.033;
+  const maxHalfW = curled ? 0.0072 : 0.0082;
+  const zOffset = curled ? -length * 0.42 : 0;
+
+  // Stazioni longitudinali t in (0, 1) e relativa semi-larghezza ovata del lembo
+  const rings = [
+    { t: 0.09, w: 0.24 },
+    { t: 0.24, w: 0.72 },
+    { t: 0.44, w: 1.00 },
+    { t: 0.65, w: 0.84 },
+    { t: 0.82, w: 0.48 },
+    { t: 0.93, w: 0.19 },
+  ];
+  const uStations = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+  const positions = [];
+  const uvs = [];
+  const colors = [];
+  const indices = [];
+
+  function samplePoint(t, u, halfW) {
+    const absU = Math.abs(u);
+    const bladeEnv = Math.sin(t * Math.PI);
+
+    // Arco longitudinale morbido + coppa trasversale attorno alla nervatura centrale
+    const archY = curled
+      ? 0.0022 * bladeEnv - 0.0062 * Math.pow(t, 2.0)
+      : 0.0034 * Math.sin(t * Math.PI * 0.85) - 0.0044 * Math.pow(t, 2.1);
+
+    const cupY = curled
+      ? 0.0046 * absU * absU * (0.35 + 0.65 * bladeEnv)
+      : 0.0017 * Math.pow(absU, 1.35) * bladeEnv;
+
+    const curlShrinkX = curled ? 1.0 - 0.24 * absU * bladeEnv : 1.0;
+
+    let x = u * halfW * curlShrinkX;
+    let y = archY + cupY;
+    const z = t * length + zOffset;
+
+    // Leggera torsione organica sulle foglie secche arricciate
+    if (curled) {
+      const twist = 0.42 * (t - 0.4);
+      const ct = Math.cos(twist);
+      const st = Math.sin(twist);
+      const rx = x * ct - y * st;
+      const ry = x * st + y * ct;
+      x = rx;
+      y = ry;
+    }
+
+    // Gradiente cromatico naturale: base/nervatura più profonda -> lamina luminosa -> punta calda
+    const veinShade = 0.84 + 0.16 * absU;
+    const lengthShade = 0.84 + 0.28 * Math.pow(t, 0.85);
+    const shade = THREE.MathUtils.clamp(veinShade * lengthShade, 0.72, 1.14);
+
+    return {
+      x,
+      y,
+      z,
+      uCoord: 0.5 + u * 0.48,
+      vCoord: t,
+      r: shade * (curled ? 1.04 : 0.97),
+      g: shade * (curled ? 0.98 : 1.03),
+      b: shade * (curled ? 0.90 : 0.94),
+    };
+  }
+
+  // Vertice 0: base del picciolo (t = 0)
+  const basePt = samplePoint(0, 0, 0);
+  positions.push(basePt.x, basePt.y, basePt.z);
+  uvs.push(0.5, 0.0);
+  colors.push(basePt.r * 0.88, basePt.g * 0.88, basePt.b * 0.88);
+
+  // Anelli intermedi (5 colonne per anello)
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    const hw = maxHalfW * ring.w;
+    for (let c = 0; c < uStations.length; c++) {
+      const p = samplePoint(ring.t, uStations[c], hw);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(p.uCoord, p.vCoord);
+      colors.push(p.r, p.g, p.b);
+    }
+  }
+
+  // Vertice finale: punta affusolata della foglia (t = 1)
+  const tipIdx = positions.length / 3;
+  const tipPt = samplePoint(1, 0, 0);
+  positions.push(tipPt.x, tipPt.y, tipPt.z);
+  uvs.push(0.5, 1.0);
+  colors.push(tipPt.r, tipPt.g, tipPt.b);
+
+  const cols = uStations.length;
+
+  // Ventaglio alla base (normale superiore garantita verso +Y)
+  for (let c = 0; c < cols - 1; c++) {
+    indices.push(0, 1 + c, 1 + c + 1);
+  }
+
+  // Quad del lembo tra anelli consecutivi (normale superiore garantita verso +Y)
+  for (let r = 0; r < rings.length - 1; r++) {
+    const row0 = 1 + r * cols;
+    const row1 = 1 + (r + 1) * cols;
+    for (let c = 0; c < cols - 1; c++) {
+      const a = row0 + c;
+      const b = row0 + c + 1;
+      const d = row1 + c;
+      const e = row1 + c + 1;
+      indices.push(a, d, b);
+      indices.push(b, d, e);
+    }
+  }
+
+  // Ventaglio alla punta (normale superiore garantita verso +Y)
+  const lastRow = 1 + (rings.length - 1) * cols;
+  for (let c = 0; c < cols - 1; c++) {
+    indices.push(lastRow + c, tipIdx, lastRow + c + 1);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 // ============================================================================
@@ -1017,55 +1167,116 @@ function buildNebariSystem(trunkGroup, strandBaseAngles, trunkRadius, barkMateri
 // ============================================================================
 
 /**
- * Crea un grappolo di foglie a "nuvola" bonsai (leggermente appiattito in altezza
- * e aperto in orizzontale) mantenendo il contratto `userData` per il pinch XR
- * delle foglie secche.
+ * Popola un palco fogliare a "nuvola" bonsai (rosette di foglioline botaniche
+ * scolpite che si aprono a ventaglio dalla punta del rametto):
+ * - Le foglie verdi vengono accumulate in `greenLeaves` per essere renderizzate
+ *   in un UNICO `InstancedMesh` (1 draw call per tutta la chioma verde).
+ * - Le poche foglie secche arricciate (~11%) restano Mesh indipendenti con
+ *   geometria/materiale propri così che HandTrackingManager e LeafFallManager
+ *   possano potarle, animarle e smaltirle una per una in sicurezza.
  */
-function addFoliageCluster(parent, tipPosition, branchLength) {
-  const leafCount = 5 + Math.floor(Math.random() * 3);
-  const spreadXZ = Math.max(0.042, branchLength * 0.72);
-  const spreadY = Math.max(0.024, branchLength * 0.34);
+function addFoliageCluster(parent, tipPosition, branchLength, greenLeaves) {
+  const leafCount = 10 + Math.floor(Math.random() * 4);
+  const spreadXZ = Math.max(0.036, branchLength * 0.62);
+  const spreadY = Math.max(0.018, branchLength * 0.28);
 
   for (let i = 0; i < leafCount; i++) {
-    const isDry = Math.random() < 0.12;
-    const baseRadius = 0.014 + Math.random() * 0.006;
-    const sizeFactor = isDry ? 0.55 + Math.random() * 0.4 : 0.92 + Math.random() * 0.28;
+    const isDry = Math.random() < 0.11;
+    const isInner = i < leafCount * 0.35;
 
-    const leafGeometry = new THREE.IcosahedronGeometry(baseRadius * sizeFactor, 0);
-    leafGeometry.scale(0.58, 1.65, 0.24);
+    const angle = (i / leafCount) * Math.PI * 2 + randRange(-0.38, 0.38);
+    const radial = (isInner ? randRange(0.08, 0.45) : randRange(0.35, 1.0)) * spreadXZ;
+    const px = tipPosition.x + Math.cos(angle) * radial;
+    const py = tipPosition.y + (isInner ? randRange(0.25, 1.0) : randRange(-0.18, 0.65)) * spreadY;
+    const pz = tipPosition.z + Math.sin(angle) * radial;
 
-    const color = new THREE.Color();
+    // La lamina si apre naturalmente verso l'esterno rispetto al centro del palco
+    const yaw = Math.atan2(Math.cos(angle), Math.sin(angle)) + randRange(-0.45, 0.45);
+    const pitch = isInner ? randRange(-0.55, -0.05) : randRange(-0.15, 0.42);
+    const roll = randRange(-0.45, 0.45);
+
     if (isDry) {
-      color.setHSL(0.08 + Math.random() * 0.06, 0.55 + Math.random() * 0.15, 0.38 + Math.random() * 0.12);
+      const dryScale = randRange(0.75, 1.15);
+      const color = new THREE.Color().setHSL(
+        0.07 + Math.random() * 0.06,
+        0.56 + Math.random() * 0.16,
+        0.34 + Math.random() * 0.14
+      );
+
+      // Ogni foglia secca possiede geometria e materiale propri: LeafFallManager
+      // chiama disposeGraph(leaf) quando termina la caduta della singola foglia.
+      const leafGeometry = createBotanicalLeafGeometry({ curled: true });
+      const leafMaterial = createDryLeafMaterial(color);
+      const leaf = new THREE.Mesh(leafGeometry, leafMaterial);
+
+      leaf.position.set(px, py, pz);
+      leaf.rotation.order = 'YXZ';
+      leaf.rotation.set(pitch + randRange(-0.25, 0.25), yaw, roll);
+      leaf.scale.setScalar(dryScale);
+      leaf.castShadow = true;
+
+      leaf.userData = {
+        kind: 'leaf',
+        isDry: true,
+        interactable: true,
+        interactionRadius: 0.035,
+        attachToHand: true,
+        physicalGrab: false,
+      };
+
+      parent.add(leaf);
     } else {
-      color.setHSL(0.28 + Math.random() * 0.08, 0.45 + Math.random() * 0.2, 0.28 + Math.random() * 0.15);
+      const scaleLen = (isInner ? randRange(0.68, 0.96) : randRange(0.84, 1.24));
+      const scaleWid = scaleLen * randRange(0.86, 1.14);
+      const color = new THREE.Color().setHSL(
+        0.26 + Math.random() * 0.08,
+        0.44 + Math.random() * 0.20,
+        (isInner ? 0.31 : 0.24) + Math.random() * 0.14
+      );
+
+      greenLeaves.push({
+        x: px,
+        y: py,
+        z: pz,
+        pitch,
+        yaw,
+        roll,
+        sx: scaleWid,
+        sy: scaleLen,
+        sz: scaleLen,
+        color,
+      });
     }
-
-    const leafMaterial = createLeafMaterial(color);
-    const leaf = new THREE.Mesh(leafGeometry, leafMaterial);
-
-    const angle = (i / leafCount) * Math.PI * 2 + randRange(-0.4, 0.4);
-    const radial = Math.sqrt(Math.random()) * spreadXZ;
-
-    leaf.position.set(
-      tipPosition.x + Math.cos(angle) * radial,
-      tipPosition.y + randRange(-0.15, 0.95) * spreadY,
-      tipPosition.z + Math.sin(angle) * radial
-    );
-    leaf.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-    leaf.castShadow = true;
-
-    leaf.userData = {
-      kind: 'leaf',
-      isDry,
-      interactable: isDry,
-      interactionRadius: 0.035,
-      attachToHand: true,
-      physicalGrab: false,
-    };
-
-    parent.add(leaf);
   }
+}
+
+/**
+ * Costruisce l'InstancedMesh unico per tutta la chioma verde del bonsai.
+ */
+function buildInstancedGreenFoliage(greenLeaves) {
+  const leafGeometry = createBotanicalLeafGeometry({ curled: false });
+  const leafMaterial = createGreenFoliageMaterial();
+  const instanced = new THREE.InstancedMesh(leafGeometry, leafMaterial, greenLeaves.length);
+  instanced.castShadow = true;
+  instanced.receiveShadow = true;
+  instanced.userData = { kind: 'foliage_instanced' };
+
+  const dummy = new THREE.Object3D();
+  dummy.rotation.order = 'YXZ';
+
+  for (let i = 0; i < greenLeaves.length; i++) {
+    const lf = greenLeaves[i];
+    dummy.position.set(lf.x, lf.y, lf.z);
+    dummy.rotation.set(lf.pitch, lf.yaw, lf.roll);
+    dummy.scale.set(lf.sx, lf.sy, lf.sz);
+    dummy.updateMatrix();
+    instanced.setMatrixAt(i, dummy.matrix);
+    instanced.setColorAt(i, lf.color);
+  }
+
+  instanced.instanceMatrix.needsUpdate = true;
+  if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
+  return instanced;
 }
 
 /**
@@ -1081,6 +1292,7 @@ function addSculptedBranch({
   depth,
   barkMaterial,
   barkColorFn,
+  greenLeaves,
   isPrimary = false,
 }) {
   const dir = direction.clone().normalize();
@@ -1147,7 +1359,7 @@ function addSculptedBranch({
   parent.add(createWoodMesh(geometry, barkMaterial, 'branch'));
 
   if (depth <= 1) {
-    addFoliageCluster(parent, tip, length);
+    addFoliageCluster(parent, tip, length, greenLeaves);
     return;
   }
 
@@ -1191,6 +1403,7 @@ function addSculptedBranch({
       depth: depth - 1,
       barkMaterial,
       barkColorFn,
+      greenLeaves,
       isPrimary: false,
     });
   }
@@ -1200,7 +1413,7 @@ function addSculptedBranch({
  * Popola con rami secondari/terziari e palchi fogliari la porzione distale di
  * un ramo primario nato direttamente dal prolungamento di un fusto intrecciato.
  */
-function populateStrandBough(parent, strand, boughLength, branchDepth, barkMaterial, barkColorFn) {
+function populateStrandBough(parent, strand, boughLength, branchDepth, barkMaterial, barkColorFn, greenLeaves) {
   const startT = THREE.MathUtils.lerp(strand.boughSplitT, 1.0, 0.42);
   const boughDir = strand.boughDirection;
   const baseYaw = Math.atan2(boughDir.z, boughDir.x);
@@ -1225,7 +1438,7 @@ function populateStrandBough(parent, strand, boughLength, branchDepth, barkMater
     );
 
     if (branchDepth <= 1) {
-      addFoliageCluster(parent, attachPos, boughLength * 0.55);
+      addFoliageCluster(parent, attachPos, boughLength * 0.55, greenLeaves);
     } else {
       addSculptedBranch({
         parent,
@@ -1236,6 +1449,7 @@ function populateStrandBough(parent, strand, boughLength, branchDepth, barkMater
         depth: subDepth,
         barkMaterial,
         barkColorFn,
+        greenLeaves,
         isPrimary: false,
       });
     }
@@ -1263,6 +1477,7 @@ export function createBonsai({
 } = {}) {
   const bonsaiGroup = new THREE.Group();
   const barkMaterial = createBarkMaterial({ vertexColors: true });
+  const greenLeaves = [];
   const branchColorFn = createWoodColorFn({
     soilDarkening: 0.14,
     fissureContrast: 0.30,
@@ -1393,8 +1608,8 @@ export function createBonsai({
   buildNebariSystem(bonsaiGroup, strandWorldAngles, trunkRadius, barkMaterial);
 
   // 5. Popolamento dei due rami primari nati dai fusti intrecciati
-  populateStrandBough(bonsaiGroup, lowerBoughStrand, bough1Length, branchDepth, barkMaterial, branchColorFn);
-  populateStrandBough(bonsaiGroup, upperBoughStrand, bough2Length, branchDepth, barkMaterial, branchColorFn);
+  populateStrandBough(bonsaiGroup, lowerBoughStrand, bough1Length, branchDepth, barkMaterial, branchColorFn, greenLeaves);
+  populateStrandBough(bonsaiGroup, upperBoughStrand, bough2Length, branchDepth, barkMaterial, branchColorFn, greenLeaves);
 
   // 6. Ramo di profondità posteriore (ushiroeda) per pienezza a 360°
   const backT = randRange(0.52, 0.64);
@@ -1414,6 +1629,7 @@ export function createBonsai({
     depth: Math.max(1, branchDepth - 1),
     barkMaterial,
     barkColorFn: branchColorFn,
+    greenLeaves,
     isPrimary: true,
   });
 
@@ -1439,8 +1655,14 @@ export function createBonsai({
       depth: Math.max(1, branchDepth - 1),
       barkMaterial,
       barkColorFn: branchColorFn,
+      greenLeaves,
       isPrimary: i === 0,
     });
+  }
+
+  // 8. Unico InstancedMesh per tutta la chioma verde (1 draw call, ~150x meno oggetti in memoria)
+  if (greenLeaves.length > 0) {
+    bonsaiGroup.add(buildInstancedGreenFoliage(greenLeaves));
   }
 
   return bonsaiGroup;
@@ -1471,6 +1693,23 @@ function serializeNode(object) {
       node.part = object.userData.part;
     }
 
+    if (node.kind === 'foliage_instanced' && object.isInstancedMesh) {
+      node.count = object.count;
+      node.matrices = Array.from(object.instanceMatrix.array);
+      if (object.instanceColor) {
+        node.instanceColors = Array.from(object.instanceColor.array);
+      }
+      return node;
+    }
+
+    if (node.kind === 'leaf') {
+      node.color = object.material.color.getHex();
+      node.isDry = !!object.userData.isDry;
+      node.scale = object.scale.toArray();
+      node.proceduralLeaf = true;
+      return node;
+    }
+
     const geom = object.geometry;
     node.positions = Array.from(geom.attributes.position.array);
 
@@ -1487,11 +1726,6 @@ function serializeNode(object) {
 
     if (geom.attributes.color) {
       node.colors = Array.from(geom.attributes.color.array);
-    }
-
-    if (node.kind === 'leaf') {
-      node.color = object.material.color.getHex();
-      node.isDry = !!object.userData.isDry;
     }
   }
 
@@ -1517,12 +1751,64 @@ function deserializeNode(data, getBarkMaterial) {
 
   object.position.fromArray(data.position);
   object.quaternion.fromArray(data.quaternion);
+  if (Array.isArray(data.scale)) {
+    object.scale.fromArray(data.scale);
+  }
   data.children.forEach((childData) => object.add(deserializeNode(childData, getBarkMaterial)));
 
   return object;
 }
 
 function createNodeMesh(data, getBarkMaterial) {
+  // 1. Chioma verde istanziata (1 draw call)
+  if (data.kind === 'foliage_instanced') {
+    const count = data.count || Math.floor((data.matrices?.length || 0) / 16);
+    const leafGeometry = createBotanicalLeafGeometry({ curled: false });
+    const leafMaterial = createGreenFoliageMaterial();
+    const instanced = new THREE.InstancedMesh(leafGeometry, leafMaterial, count);
+    instanced.castShadow = true;
+    instanced.receiveShadow = true;
+    instanced.userData = { kind: 'foliage_instanced' };
+
+    if (data.matrices?.length) {
+      instanced.instanceMatrix.array.set(data.matrices);
+      instanced.instanceMatrix.needsUpdate = true;
+    }
+    if (data.instanceColors?.length) {
+      const col = new THREE.Color();
+      for (let i = 0; i < count; i++) {
+        col.setRGB(
+          data.instanceColors[i * 3],
+          data.instanceColors[i * 3 + 1],
+          data.instanceColors[i * 3 + 2]
+        );
+        instanced.setColorAt(i, col);
+      }
+      if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
+    }
+    return instanced;
+  }
+
+  // 2. Foglia singola (nuova foglia secca arricciata oppure aggiornamento di vecchi salvataggi)
+  if (data.kind === 'leaf') {
+    const isDry = !!data.isDry;
+    const geometry = createBotanicalLeafGeometry({ curled: isDry });
+
+    const material = createDryLeafMaterial(data.color ?? (isDry ? 0x8b5a2b : 0x4b7832));
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.userData = {
+      kind: 'leaf',
+      isDry,
+      interactable: isDry,
+      interactionRadius: 0.035,
+      attachToHand: true,
+      physicalGrab: false,
+    };
+    return mesh;
+  }
+
+  // 3. Geometrie lignee (tronco, nebari, rami)
   let geometry;
 
   if (data.index) {
@@ -1553,29 +1839,16 @@ function createNodeMesh(data, getBarkMaterial) {
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(data.colors, 3));
   }
 
-  const isLeaf = data.kind === 'leaf';
-  const material = isLeaf ? createLeafMaterial(data.color) : getBarkMaterial(hasVertexColors);
-
+  const material = getBarkMaterial(hasVertexColors);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.castShadow = true;
-  if (!isLeaf) {
-    mesh.receiveShadow = true;
-  }
+  mesh.receiveShadow = true;
   mesh.userData.kind = data.kind;
   if (data.part) {
     mesh.userData.part = data.part;
   }
 
-  if (isLeaf) {
-    mesh.userData = {
-      kind: 'leaf',
-      isDry: data.isDry,
-      interactable: data.isDry,
-      interactionRadius: 0.035,
-      attachToHand: true,
-      physicalGrab: false,
-    };
-  } else if (data.kind === 'branch') {
+  if (data.kind === 'branch') {
     mesh.userData.physics = {
       type: 'kinematicPositionBased',
       shape: 'convexHull',
