@@ -17,9 +17,13 @@
  */
 import * as THREE from 'three';
 import { sandBaseTexture, rockBaseTexture } from '../utils/ProceduralTextureFactory.js';
+import {
+  createSharedWaterUniforms,
+  createZenWaterMaterial,
+  applyUnderwaterCaustics,
+} from '../utils/WaterShaderFactory.js';
 
-const POND_WATER_COLOR = 0x7fd0e6;
-const POND_WATER_OPACITY = 0.42;
+const POND_WATER_COLOR = 0x52a6a0;
 
 // Il gruppo del laghetto è ancorato direttamente alla quota `sandTopY` della
 // sabbia asciutta: tutte le quote interne (fondale, sabbia bagnata, pannello
@@ -264,7 +268,7 @@ function createSmoothPebbleGeometry(baseRadius = 0.014) {
  * pareti interne di contenimento lungo l'angolo della vasca (dal fondo fino al
  * bordo superiore in legno a `TRAY_TOP_Y`).
  */
-function buildPondBedMesh(contour, seedPhase) {
+function buildPondBedMesh(contour, seedPhase, waterUniforms) {
   const radialRings = 18;
   const angCount = contour.length;
   const positions = [];
@@ -380,6 +384,10 @@ function buildPondBedMesh(contour, seedPhase) {
     vertexColors: true,
     side: THREE.FrontSide,
   });
+
+  if (waterUniforms) {
+    applyUnderwaterCaustics(material, waterUniforms, { isInstanced: false, intensity: 0.46 });
+  }
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
@@ -550,31 +558,75 @@ function buildWetSandStripMesh(contour, polarAngles, angleStart, angleEnd, seedP
 }
 
 /**
- * Costruisce il pannello d'acqua azzurrino semitrasparente (placeholder pulito)
- * insieme ai due sottili bordi laterali traslucidi sopra la cornice in legno.
+ * Costruisce la superficie d'acqua ad alta resa con shader GLSL a singolo passaggio:
+ * - Griglia polare leggera (14 anelli infittiti verso la riva) con attributo
+ *   `aWaterDepth` pre-calcolato dalla profondità reale del bacino (zero depth-pass).
+ * - `aShoreFactor` separa la riva organica (menisco/schiuma sottile) dal centro e
+ *   dai due sottili tagli traslucidi laterali sopra la cornice in legno.
  */
-function buildWaterPanelMesh(contour, color = POND_WATER_COLOR, seedPhase = 0) {
+function buildWaterPanelMesh(contour, polarAngles, angleStart, angleEnd, seedPhase, waterUniforms) {
   const angCount = contour.length;
+  const radialRings = 14;
+  const angleSpan = Math.max(1e-5, angleEnd - angleStart);
+
   const positions = [];
   const uvs = [];
+  const depths = [];
+  const shoreFactors = [];
+  const isSkirts = [];
   const indices = [];
 
-  positions.push(0, WATER_Y, 0);
-  uvs.push(0, 0);
+  for (let r = 0; r <= radialRings; r++) {
+    // Spaziatura radiale non lineare: più fitta vicino alla battigia per transizioni di profondità e schiuma morbide
+    const rawU = r === 0 ? 0 : Math.pow(r / radialRings, 0.72);
+    const isOuterEdge = r === radialRings;
+    const shoreFactor = THREE.MathUtils.smoothstep(rawU, 0.65, 0.96);
 
-  // Estensione radiale minima (+0.003 m) così il pelo d'acqua si innesta sotto la battigia bagnata
-  for (let j = 0; j < angCount; j++) {
-    const pt = contour[j];
-    const r = Math.hypot(pt.x, pt.z) || 1;
-    const ext = 0.003;
-    const x = pt.x + (pt.x / r) * ext;
-    const z = pt.z + (pt.z / r) * ext;
-    positions.push(x, WATER_Y, z);
-    uvs.push(x * 2, z * 2);
+    for (let j = 0; j < angCount; j++) {
+      const pt = contour[j];
+      const ptR = Math.hypot(pt.x, pt.z) || 1;
+      let x = pt.x * rawU;
+      let z = pt.z * rawU;
+
+      let depth;
+      if (isOuterEdge) {
+        // Estensione radiale minima (+0.004 m) che si innesta sfumata a profondità 0 dentro la sabbia bagnata
+        x = pt.x + (pt.x / ptR) * 0.004;
+        z = pt.z + (pt.z / ptR) * 0.004;
+        depth = 0.0;
+      } else {
+        const bedY = evaluateBedHeight(rawU, x, z, seedPhase);
+        // Lungo gli ultimi ~2.4 cm verso riva teniamo conto della risalita della fascia di sabbia bagnata
+        const sFromShore = (rawU - 1.0) * ptR;
+        let effectiveFloorY = bedY;
+        if (sFromShore > -0.024) {
+          const angFrac = (polarAngles[j] - angleStart) / angleSpan;
+          const stripW = evaluateWetStripWidth(angFrac, seedPhase);
+          const wetY = evaluateWetBankHeight(sFromShore, stripW, angFrac, seedPhase);
+          if (wetY > effectiveFloorY) effectiveFloorY = wetY;
+        }
+        depth = Math.max(0.0, WATER_Y - effectiveFloorY);
+      }
+
+      positions.push(x, WATER_Y, z);
+      uvs.push(x * 2, z * 2);
+      depths.push(depth);
+      shoreFactors.push(shoreFactor);
+      isSkirts.push(0.0);
+    }
   }
 
-  for (let j = 0; j < angCount - 1; j++) {
-    indices.push(0, 1 + j + 1, 1 + j);
+  // Griglia polare con normale superiore garantita verso +Y
+  for (let r = 0; r < radialRings; r++) {
+    for (let j = 0; j < angCount - 1; j++) {
+      const v00 = r * angCount + j;
+      const v10 = (r + 1) * angCount + j;
+      const v01 = r * angCount + (j + 1);
+      const v11 = (r + 1) * angCount + (j + 1);
+
+      indices.push(v00, v01, v10);
+      indices.push(v01, v11, v10);
+    }
   }
 
   // Sottili bordi traslucidi dell'acqua lungo le due pareti dell'angolo (tra cornice legno e pelo d'acqua)
@@ -589,11 +641,19 @@ function buildWaterPanelMesh(contour, color = POND_WATER_COLOR, seedPhase = 0) {
       const z = pt.z * u;
       const bedY = evaluateBedHeight(u, x, z, seedPhase);
       const yBottom = Math.min(WATER_Y, Math.max(TRAY_TOP_Y, bedY));
+      const colDepth = Math.max(0.01, WATER_Y - bedY);
 
       positions.push(x, yBottom, z);
       uvs.push(u, 0);
+      depths.push(colDepth);
+      shoreFactors.push(0.0);
+      isSkirts.push(1.0);
+
       positions.push(x, WATER_Y, z);
       uvs.push(u, 0.2);
+      depths.push(colDepth * 0.75);
+      shoreFactors.push(0.0);
+      isSkirts.push(1.0);
     }
 
     for (let r = 0; r < steps; r++) {
@@ -618,32 +678,29 @@ function buildWaterPanelMesh(contour, color = POND_WATER_COLOR, seedPhase = 0) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('aWaterDepth', new THREE.Float32BufferAttribute(depths, 1));
+  geometry.setAttribute('aShoreFactor', new THREE.Float32BufferAttribute(shoreFactors, 1));
+  geometry.setAttribute('aIsSkirt', new THREE.Float32BufferAttribute(isSkirts, 1));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
 
-  const material = new THREE.MeshStandardMaterial({
-    color,
-    roughness: 0.14,
-    metalness: 0.04,
-    transparent: true,
-    opacity: POND_WATER_OPACITY,
-    depthWrite: false,
-    side: THREE.FrontSide,
-  });
-  material.userData.targetOpacity = POND_WATER_OPACITY;
+  const material = createZenWaterMaterial(waterUniforms);
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.renderOrder = 2;
-  mesh.receiveShadow = true;
   mesh.userData.kind = 'pond_water';
+  // Sincronizza material.opacity con uOpacity così fade-out/fade-in del gong funzionano nativamente
+  mesh.onBeforeRender = () => {
+    material.uniforms.uOpacity.value = material.opacity;
+  };
   return mesh;
 }
 
 /**
  * Distribuisce sassi e ciottoli levigati sommersi sul fondale 3D profondo
- * del laghetto, visibili attraverso il pannello azzurrino semitrasparente.
+ * del laghetto, con caustiche animate condivise col fondale.
  */
-function buildSubmergedPebblesMesh(contour, seedPhase, prng) {
+function buildSubmergedPebblesMesh(contour, seedPhase, prng, waterUniforms) {
   const count = 52;
   const pebbleGeo = createSmoothPebbleGeometry(0.015);
   const pebbleMat = new THREE.MeshStandardMaterial({
@@ -653,6 +710,10 @@ function buildSubmergedPebblesMesh(contour, seedPhase, prng) {
     roughness: 0.55,
     metalness: 0.02,
   });
+
+  if (waterUniforms) {
+    applyUnderwaterCaustics(pebbleMat, waterUniforms, { isInstanced: true, intensity: 0.40 });
+  }
 
   const instanced = new THREE.InstancedMesh(pebbleGeo, pebbleMat, count);
   instanced.receiveShadow = true;
@@ -704,12 +765,13 @@ function assemblePondGroup({ contour, angleStart, angleEnd, color, seed }) {
   const polarAngles = computeContourPolarAngles(smoothContour, angleStart, angleEnd);
   const prng = createPRNG(seed);
   const seedPhase = prng() * Math.PI * 2;
+  const waterUniforms = createSharedWaterUniforms();
 
   const group = new THREE.Group();
-  group.add(buildPondBedMesh(smoothContour, seedPhase));
-  group.add(buildSubmergedPebblesMesh(smoothContour, seedPhase, prng));
+  group.add(buildPondBedMesh(smoothContour, seedPhase, waterUniforms));
+  group.add(buildSubmergedPebblesMesh(smoothContour, seedPhase, prng, waterUniforms));
   group.add(buildWetSandStripMesh(smoothContour, polarAngles, angleStart, angleEnd, seedPhase));
-  group.add(buildWaterPanelMesh(smoothContour, color, seedPhase));
+  group.add(buildWaterPanelMesh(smoothContour, polarAngles, angleStart, angleEnd, seedPhase, waterUniforms));
 
   group.userData = {
     kind: 'pond',
@@ -720,6 +782,8 @@ function assemblePondGroup({ contour, angleStart, angleEnd, color, seed }) {
     polarAngles,
     angleStart,
     angleEnd,
+    waterY: WATER_Y,
+    waterUniforms,
   };
 
   return group;

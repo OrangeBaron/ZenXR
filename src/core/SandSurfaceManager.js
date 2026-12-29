@@ -31,6 +31,7 @@ export class SandSurfaceManager {
     this._setupBackground();
     this._setupBrush();
     this._setupImprintBrush();
+    this._setupEraseBrush();
     this.clear();
   }
 
@@ -138,6 +139,57 @@ export class SandSurfaceManager {
     this.scene.add(this.imprintBrush);
   }
 
+  /**
+   * Pennello radiale "gomma/spiana-sabbia" (MaxEquation) per le mani e le dita:
+   * è il duale esatto del pennello dei sassi (riporta dolcemente verso 1.0 = sabbia
+   * liscia e piatta dove la mano tocca, senza creare bordi netti né accumuli).
+   */
+  _setupEraseBrush() {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+
+    // Sfondo nero pieno (0.0): con MaxEquation lascia invariata la sabbia circostante
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, size, size);
+
+    const half = size / 2;
+    const gradient = ctx.createRadialGradient(half, half, 0, half, half, half - 1);
+    gradient.addColorStop(0.0, '#ffffff');
+    gradient.addColorStop(0.52, '#f5f5f5');
+    gradient.addColorStop(0.80, '#787878');
+    gradient.addColorStop(1.0, '#000000');
+
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(half, half, half - 1, 0, Math.PI * 2);
+    ctx.fill();
+
+    const eraseTexture = new THREE.CanvasTexture(canvas);
+    eraseTexture.minFilter = THREE.LinearFilter;
+    eraseTexture.magFilter = THREE.LinearFilter;
+
+    this.eraseMaterial = new THREE.MeshBasicMaterial({
+      map: eraseTexture,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MaxEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const eraseGeo = new THREE.PlaneGeometry(1, 1);
+    this.maxErases = 256;
+    this.eraseBrush = new THREE.InstancedMesh(eraseGeo, this.eraseMaterial, this.maxErases);
+    this.eraseBrush.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.eraseBrush.visible = false;
+    this.scene.add(this.eraseBrush);
+  }
+
   getTexture() {
     return this.targetA.texture;
   }
@@ -185,12 +237,14 @@ export class SandSurfaceManager {
     this.bgMesh.visible = true;
     this.brush.visible = false;
     this.imprintBrush.visible = false;
+    this.eraseBrush.visible = false;
     this.renderer.render(this.scene, this.camera);
     
     // Disegna i nastri (Ribbon)
     this.bgMesh.visible = false;
     this.brush.visible = true;
     this.imprintBrush.visible = false;
+    this.eraseBrush.visible = false;
     
     // Limitiamo il numero di segmenti al massimo consentito per sicurezza
     const count = Math.min(segments.length, this.maxStrokes);
@@ -236,12 +290,11 @@ export class SandSurfaceManager {
   }
 
   /**
-   * Imprime una o più impronte morbide circolari/ellittiche nella sabbia
-   * (usato dai sassi appoggiati o trascinati come "pennarello").
-   * @param {Array<{x:number, z:number, diameterX:number, diameterZ?:number, rotation?:number}>} imprints
+   * Esegue un passaggio FBO condiviso per pennelli a timbro istanziati
+   * (usato sia da `drawImprints` con MinEquation sia da `eraseImprints` con MaxEquation).
    */
-  drawImprints(imprints) {
-    if (!imprints || imprints.length === 0) return;
+  _renderStampBrush(brushMesh, maxCount, stamps) {
+    if (!stamps || stamps.length === 0) return;
 
     const currentRenderTarget = this.renderer.getRenderTarget();
     const oldClearAlpha = this.renderer.getClearAlpha();
@@ -262,32 +315,32 @@ export class SandSurfaceManager {
     this.bgMesh.visible = true;
     this.brush.visible = false;
     this.imprintBrush.visible = false;
+    this.eraseBrush.visible = false;
     this.renderer.render(this.scene, this.camera);
 
-    // 2. Applica tutte le impronte in un singolo draw call con MinEquation
+    // 2. Applica tutti i timbri in un singolo draw call
     this.bgMesh.visible = false;
-    this.brush.visible = false;
-    this.imprintBrush.visible = true;
+    brushMesh.visible = true;
 
-    const count = Math.min(imprints.length, this.maxImprints);
-    this.imprintBrush.count = count;
+    const count = Math.min(stamps.length, maxCount);
+    brushMesh.count = count;
 
     for (let i = 0; i < count; i++) {
-      const imp = imprints[i];
-      const dx = imp.diameterX;
-      const dz = imp.diameterZ ?? dx;
+      const st = stamps[i];
+      const dx = st.diameterX;
+      const dz = st.diameterZ ?? dx;
 
-      this._dummy.position.set(imp.x, -imp.z, 0);
-      this._dummy.rotation.set(0, 0, imp.rotation || 0);
+      this._dummy.position.set(st.x, -st.z, 0);
+      this._dummy.rotation.set(0, 0, st.rotation || 0);
       this._dummy.scale.set(dx, dz, 1);
       this._dummy.updateMatrix();
-      this.imprintBrush.setMatrixAt(i, this._dummy.matrix);
+      brushMesh.setMatrixAt(i, this._dummy.matrix);
     }
 
-    this.imprintBrush.instanceMatrix.needsUpdate = true;
+    brushMesh.instanceMatrix.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
 
-    this.imprintBrush.visible = false;
+    brushMesh.visible = false;
     this.renderer.autoClear = true;
 
     this.renderer.setRenderTarget(currentRenderTarget);
@@ -297,6 +350,24 @@ export class SandSurfaceManager {
     const temp = this.targetA;
     this.targetA = this.targetB;
     this.targetB = temp;
+  }
+
+  /**
+   * Imprime una o più impronte morbide circolari/ellittiche nella sabbia
+   * (usato dai sassi appoggiati o trascinati come "pennarello").
+   * @param {Array<{x:number, z:number, diameterX:number, diameterZ?:number, rotation?:number}>} imprints
+   */
+  drawImprints(imprints) {
+    this._renderStampBrush(this.imprintBrush, this.maxImprints, imprints);
+  }
+
+  /**
+   * Spiana/cancella dolcemente i disegni sulla sabbia nelle zone toccate dalle
+   * mani o dalle dita (duale di `drawImprints`, via `MaxEquation`).
+   * @param {Array<{x:number, z:number, diameterX:number, diameterZ?:number, rotation?:number}>} stamps
+   */
+  eraseImprints(stamps) {
+    this._renderStampBrush(this.eraseBrush, this.maxErases, stamps);
   }
 
   /**
@@ -377,6 +448,7 @@ export class SandSurfaceManager {
       this.bgMesh.visible = true;
       this.brush.visible = false;
       this.imprintBrush.visible = false;
+      this.eraseBrush.visible = false;
       this.renderer.render(this.scene, this.camera);
 
       this.renderer.setRenderTarget(this.targetB);
