@@ -69,7 +69,6 @@ Questo documento definisce le fasi di sviluppo iterativo per il progetto ZenXR, 
 
 * Integrare il motore fisico leggero (es. Rapier) e mappare le rocce come corpi rigidi.
 * Implementare l'interazione manuale di "Grab & Drop" per lo Stone Balancing (impilare le rocce).
-* Aggiungere `AudioManager.js`: suoni spaziali (`PositionalAudio`) per gli urti fisici tra le rocce (ASMR).
 * *Nota:* Le foglie rimosse col pinch diventano corpi rigidi e cadono a terra prima di dissolversi.
 
 ## ✅ Fase 8: Strumenti del Giardino (Rastrello, Sabbia, Gong e Incenso)
@@ -95,7 +94,20 @@ Questo documento definisce le fasi di sviluppo iterativo per il progetto ZenXR, 
 * **Intelligenza Boids:** Creare `KoiBoids.js` per simulare il flocking di pesci stilizzati (`ConeGeometry`) che nuotano fluidamente entro i confini irregolari del laghetto.
 * **Interazione Koi:** Implementare la reattività dei pesci: se l'utente tiene la mano ferma a pelo d'acqua, le carpe si avvicinano curiose; movimenti bruschi le faranno disperdere.
 
-## Fase 10: Estetica Adattiva, Atmosfera e Polish Finale
+## Fase 10: Audio Spaziale e Paesaggio Sonoro (ASMR)
+
+**Obiettivo:** Completare l'immersione sensoriale con un sistema audio spazializzato reattivo alle interazioni fisiche e ambientali del giardino.
+
+**Task:**
+
+* Implementare `AudioManager.js` con `PositionalAudio` ancorato alle entità della scena.
+* **Urti delle rocce:** riprodurre suoni d'impatto ASMR modulati in base all'intensità delle collisioni fisiche tra le rocce.
+* **Rastrello:** sincronizzare il fruscio sulla sabbia con il contatto e il movimento dei denti lungo la superficie.
+* **Gong:** associare risonanza metallica e decadimento ai colpi rilevati sul gong (incluso il feedback dei 3 colpi di reset).
+* **Fiammifero:** aggiungere il suono di sfregamento/accensione all'attivazione del fiammifero e dell'incenso.
+* **Acqua:** integrare il sottofondo continuo del laghetto e increspature sonore reattive all'immersione di mani, oggetti e movimenti dei koi.
+
+## Fase 11: Estetica Adattiva, Atmosfera e Polish Finale
 
 **Obiettivo:** Ottimizzare le performance, aggiungere vita aerea e far reagire il giardino all'illuminazione reale.
 
