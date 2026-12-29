@@ -22,7 +22,13 @@ import * as THREE from 'three';
  */
 export function serializeGeometryPositions(geometry) {
   const flat = geometry.index ? geometry.toNonIndexed() : geometry;
-  return Array.from(flat.attributes.position.array);
+  try {
+    return Array.from(flat.attributes.position.array);
+  } finally {
+    if (flat !== geometry) {
+      flat.dispose();
+    }
+  }
 }
 
 /**
