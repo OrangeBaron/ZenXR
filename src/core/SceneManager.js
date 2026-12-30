@@ -63,6 +63,8 @@ export class SceneManager {
     this.dirLight.position.set(2, 4, 2);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
+    this.dirLight.shadow.bias = -0.0003;
+    this.dirLight.shadow.normalBias = 0.006;
     this.dirLight.shadow.camera.near = 0.1;
     this.dirLight.shadow.camera.far = 10;
     this.dirLight.shadow.camera.left = -2;

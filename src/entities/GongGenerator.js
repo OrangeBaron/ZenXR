@@ -6,7 +6,6 @@
  * indipendente quando viene colpito.
  */
 import * as THREE from 'three';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 import { gongBaseTexture } from '../utils/ProceduralTextureFactory.js';
 
 /**
@@ -17,21 +16,27 @@ export function createGong() {
   const group = new THREE.Group();
 
   // --- MATERIALI ---
-  const woodMaterial = new THREE.MeshMatcapMaterial({
-    matcap: createMatcapTexture(0xc2b280), // Colore bambù/legno chiaro
+  const woodMaterial = new THREE.MeshStandardMaterial({
+    color: 0xc8b886, // Colore bambù/legno chiaro
+    roughness: 0.78,
+    metalness: 0.02,
     flatShading: true,
   });
 
-  const metalMaterial = new THREE.MeshMatcapMaterial({
-    matcap: createMatcapTexture(0xbd9b58), // Colore ottone/bronzo base
-    map: gongBaseTexture,                  // <--- Aggiunta la texture dipinta
-    bumpMap: gongBaseTexture,              // <--- I graffi faranno spessore
-    bumpScale: 0.003,                      // <--- Rilievo sottilissimo
+  const metalMaterial = new THREE.MeshStandardMaterial({
+    color: 0xf4dfb4,                       // Tinta calda sul bronzo già presente in gongBaseTexture
+    map: gongBaseTexture,
+    bumpMap: gongBaseTexture,
+    bumpScale: 0.003,
+    roughness: 0.42,
+    metalness: 0.25,
     flatShading: true,
   });
 
-  const ropeMaterial = new THREE.MeshMatcapMaterial({
-    matcap: createMatcapTexture(0x4a4a4a), // Corda scura
+  const ropeMaterial = new THREE.MeshStandardMaterial({
+    color: 0x525252, // Corda scura
+    roughness: 0.90,
+    metalness: 0.0,
     flatShading: true,
   });
 
@@ -50,6 +55,7 @@ export function createGong() {
   leftLeg.userData.physics = { shape: 'convexHull' };
   leftLeg.position.set(-standWidth / 2, legHeight / 2, 0);
   leftLeg.castShadow = true;
+  leftLeg.receiveShadow = true;
   standGroup.add(leftLeg);
 
   // Gamba Destra
@@ -57,6 +63,7 @@ export function createGong() {
   rightLeg.userData.physics = { shape: 'convexHull' };
   rightLeg.position.set(standWidth / 2, legHeight / 2, 0);
   rightLeg.castShadow = true;
+  rightLeg.receiveShadow = true;
   standGroup.add(rightLeg);
 
   // Traversa superiore
@@ -66,6 +73,7 @@ export function createGong() {
   topBar.userData.physics = { shape: 'convexHull' };
   topBar.position.set(0, legHeight - 0.01, 0);
   topBar.castShadow = true;
+  topBar.receiveShadow = true;
   standGroup.add(topBar);
 
   // Basi dei piedi (per stabilità visiva)
@@ -74,12 +82,14 @@ export function createGong() {
   leftFoot.userData.physics = { shape: 'convexHull' };
   leftFoot.position.set(-standWidth / 2, 0.005, 0);
   leftFoot.castShadow = true;
+  leftFoot.receiveShadow = true;
   standGroup.add(leftFoot);
 
   const rightFoot = new THREE.Mesh(footGeo, woodMaterial);
   rightFoot.userData.physics = { shape: 'convexHull' };
   rightFoot.position.set(standWidth / 2, 0.005, 0);
   rightFoot.castShadow = true;
+  rightFoot.receiveShadow = true;
   standGroup.add(rightFoot);
 
   group.add(standGroup);
@@ -102,6 +112,7 @@ export function createGong() {
   const plateMesh = new THREE.Mesh(plateGeo, metalMaterial);
   plateMesh.position.set(0, -gongRadius - 0.01, 0); // Abbassiamo il disco
   plateMesh.castShadow = true;
+  plateMesh.receiveShadow = true;
   
   // Identificatore cruciale per le collisioni fisiche in seguito
   plateMesh.userData = {
@@ -123,11 +134,15 @@ export function createGong() {
   const leftRope = new THREE.Mesh(ropeGeo, ropeMaterial);
   leftRope.position.set(-standWidth / 8, -ropeLength / 2, 0);
   leftRope.rotation.z = -Math.PI / 6;
+  leftRope.castShadow = true;
+  leftRope.receiveShadow = true;
   plateGroup.add(leftRope);
 
   const rightRope = new THREE.Mesh(ropeGeo, ropeMaterial);
   rightRope.position.set(standWidth / 8, -ropeLength / 2, 0);
   rightRope.rotation.z = Math.PI / 6;
+  rightRope.castShadow = true;
+  rightRope.receiveShadow = true;
   plateGroup.add(rightRope);
 
   group.add(plateGroup);

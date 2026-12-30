@@ -8,21 +8,7 @@
  * e le texture matcap sono memorizzate in cache condivisa per evitare leak VRAM.
  */
 import * as THREE from 'three';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 import { rockBaseTexture, mossBaseTexture } from '../utils/ProceduralTextureFactory.js';
-
-// Cache singleton delle texture matcap (mai liberate da DisposeUtils)
-const matcapCache = new Map();
-function getCachedMatcap(colorHex) {
-  let tex = matcapCache.get(colorHex);
-  if (!tex) {
-    tex = createMatcapTexture(colorHex);
-    matcapCache.set(colorHex, tex);
-  }
-  return tex;
-}
-
-const MOSS_MATCAP = createMatcapTexture(0xd8e0c4);
 
 // PRNG deterministico (Mulberry32)
 function createPRNG(seed) {
@@ -223,11 +209,13 @@ function buildConformalMossMesh(rockGeometry, mossWeights, fbm, radius, prng) {
   mossGeometry.setIndex(indices);
   mossGeometry.computeVertexNormals();
 
-  const mossMaterial = new THREE.MeshMatcapMaterial({
-    matcap: MOSS_MATCAP,
+  const mossMaterial = new THREE.MeshStandardMaterial({
+    color: 0xe6edd6,
     map: mossBaseTexture,
     bumpMap: mossBaseTexture,
     bumpScale: 0.0045,
+    roughness: 0.92,
+    metalness: 0.0,
     vertexColors: true,
     flatShading: false,
   });
@@ -244,9 +232,11 @@ function buildConformalMossMesh(rockGeometry, mossWeights, fbm, radius, prng) {
     const tuftGeo = new THREE.IcosahedronGeometry(0.0011, 1);
     tuftGeo.scale(1.25, 0.55, 1.25);
 
-    const tuftMat = new THREE.MeshMatcapMaterial({
-      matcap: MOSS_MATCAP,
+    const tuftMat = new THREE.MeshStandardMaterial({
+      color: 0xe6edd6,
       map: mossBaseTexture,
+      roughness: 0.92,
+      metalness: 0.0,
       flatShading: false,
     });
 
@@ -470,11 +460,13 @@ export function createRock({
   }
   hullGeo.dispose();
 
-  const material = new THREE.MeshMatcapMaterial({
-    matcap: getCachedMatcap(color),
+  const material = new THREE.MeshStandardMaterial({
+    color,
     map: rockBaseTexture,
     bumpMap: rockBaseTexture,
     bumpScale: 0.0055,
+    roughness: 0.78,
+    metalness: 0.03,
     vertexColors: true,
     flatShading: false,
   });

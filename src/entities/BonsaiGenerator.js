@@ -8,14 +8,9 @@
  * texture matcap/diffuse come singleton condivisi, compatibili con DisposeUtils).
  */
 import * as THREE from 'three';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 import { geometryFromPositions } from '../utils/GeometrySerializer.js';
 import { barkBaseTexture, leafBaseTexture } from '../utils/ProceduralTextureFactory.js';
 import { disposeGraph } from '../utils/DisposeUtils.js';
-
-// Texture matcap condivise (singleton di modulo: non vanno mai liberate per singola istanza).
-const BARK_MATCAP = createMatcapTexture(0x6c4c36);
-const LEAF_MATCAP = createMatcapTexture(0xe4e4e0);
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
@@ -35,22 +30,26 @@ function randRange(min, max) {
  * il materiale al reset del giardino senza corrompere le istanze successive.
  */
 function createBarkMaterial({ vertexColors = true } = {}) {
-  return new THREE.MeshMatcapMaterial({
-    matcap: BARK_MATCAP,
+  return new THREE.MeshStandardMaterial({
+    color: 0x8a6448,
     map: barkBaseTexture,
     bumpMap: barkBaseTexture,
     bumpScale: 0.022,
+    roughness: 0.88,
+    metalness: 0.02,
     flatShading: true,
     vertexColors,
   });
 }
 
 function createGreenFoliageMaterial() {
-  return new THREE.MeshMatcapMaterial({
-    matcap: LEAF_MATCAP,
+  return new THREE.MeshStandardMaterial({
+    color: 0xecece6,
     map: leafBaseTexture,
     bumpMap: leafBaseTexture,
     bumpScale: 0.0035,
+    roughness: 0.76,
+    metalness: 0.0,
     flatShading: false,
     vertexColors: true,
     side: THREE.DoubleSide,
@@ -58,15 +57,16 @@ function createGreenFoliageMaterial() {
 }
 
 function createDryLeafMaterial(color) {
-  return new THREE.MeshMatcapMaterial({
-    matcap: LEAF_MATCAP,
+  return new THREE.MeshStandardMaterial({
+    color,
     map: leafBaseTexture,
     bumpMap: leafBaseTexture,
     bumpScale: 0.0045,
+    roughness: 0.84,
+    metalness: 0.0,
     flatShading: false,
     vertexColors: true,
     side: THREE.DoubleSide,
-    color,
   });
 }
 
@@ -1214,6 +1214,7 @@ function addFoliageCluster(parent, tipPosition, branchLength, greenLeaves) {
       leaf.rotation.set(pitch + randRange(-0.25, 0.25), yaw, roll);
       leaf.scale.setScalar(dryScale);
       leaf.castShadow = true;
+      leaf.receiveShadow = true;
 
       leaf.userData = {
         kind: 'leaf',
@@ -1797,6 +1798,7 @@ function createNodeMesh(data, getBarkMaterial) {
     const material = createDryLeafMaterial(data.color ?? (isDry ? 0x8b5a2b : 0x4b7832));
     const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.userData = {
       kind: 'leaf',
       isDry,

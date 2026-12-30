@@ -878,6 +878,70 @@ export function isInsidePond(pond, x, z, margin = 0) {
 }
 
 /**
+ * Restituisce il raggio esatto del bordo del laghetto all'angolo polare dato
+ * (in coordinate locali del laghetto). Restituisce 0 fuori dal settore interno.
+ */
+export function getPondBoundaryRadius(pond, angle) {
+  return boundaryRadiusAtAngle(pond, angle);
+}
+
+/**
+ * Calcola la quota Y del fondale del laghetto nel punto `(localX, localZ)`
+ * espresso in coordinate locali del gruppo `pond`.
+ */
+export function getPondBedY(pond, localX, localZ) {
+  const seedPhase = pond.userData.seedPhase ?? 0;
+  const r = Math.hypot(localX, localZ);
+  if (r < 1e-5) {
+    return evaluateBedHeight(0, 0, 0, seedPhase);
+  }
+  const boundR = boundaryRadiusAtAngle(pond, Math.atan2(localZ, localX));
+  if (boundR <= 1e-5) {
+    return BED_SHORE_Y;
+  }
+  const u = THREE.MathUtils.clamp(r / boundR, 0, 1);
+  return evaluateBedHeight(u, localX, localZ, seedPhase);
+}
+
+/**
+ * Restituisce i metadati geometrici del volume navigabile del laghetto
+ * (in coordinate locali di `pond`), utili per spawn e navigazione delle carpe Koi.
+ */
+export function getPondSwimMetrics(pond) {
+  const { angleStart, angleEnd, contour } = pond.userData;
+  const midAngle = (angleStart + angleEnd) * 0.5;
+  const inwardSignX = Math.cos(midAngle) >= 0 ? 1 : -1;
+  const inwardSignZ = Math.sin(midAngle) >= 0 ? 1 : -1;
+
+  // Raggio medio del contorno per stimare centro navigabile e ampiezza del bacino
+  let sumR = 0;
+  if (contour?.length) {
+    for (let i = 0; i < contour.length; i++) {
+      sumR += Math.hypot(contour[i].x, contour[i].z);
+    }
+    sumR /= contour.length;
+  } else {
+    sumR = 0.45;
+  }
+
+  const midBoundR = boundaryRadiusAtAngle(pond, midAngle) || sumR;
+  const centerR = midBoundR * 0.46;
+
+  return {
+    waterY: pond.userData.waterY ?? WATER_Y,
+    bedShoreY: BED_SHORE_Y,
+    bedMaxDepth: BED_MAX_DEPTH,
+    angleStart,
+    angleEnd,
+    inwardSignX,
+    inwardSignZ,
+    avgRadius: sumR,
+    centerLocalX: Math.cos(midAngle) * centerR,
+    centerLocalZ: Math.sin(midAngle) * centerR,
+  };
+}
+
+/**
  * Cattura forma, contorno, seed, colore e posizione del laghetto in un oggetto
  * compatto e JSON-serializzabile pronto per `SaveSystem`.
  */

@@ -6,7 +6,6 @@
  * per facilitare l'aggancio alla mano dell'utente nella logica di presa (Grab).
  */
 import * as THREE from 'three';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 
 /**
  * Crea il rastrello procedurale.
@@ -25,8 +24,10 @@ export function createRake({
 } = {}) {
   const group = new THREE.Group();
 
-  const woodMaterial = new THREE.MeshMatcapMaterial({
-    matcap: createMatcapTexture(color),
+  const woodMaterial = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.78,
+    metalness: 0.02,
     flatShading: true,
   });
 
@@ -38,6 +39,7 @@ export function createRake({
   const handle = new THREE.Mesh(handleGeometry, woodMaterial);
   handle.userData.physics = { shape: 'convexHull' };
   handle.castShadow = true;
+  handle.receiveShadow = true;
   group.add(handle);
 
   // 2. Traversa (BoxGeometry)
@@ -49,6 +51,7 @@ export function createRake({
   // La posizioniamo a un'estremità del manico (asse Z negativo)
   crossbar.position.set(0, 0, -handleLength / 2);
   crossbar.castShadow = true;
+  crossbar.receiveShadow = true;
   group.add(crossbar);
 
   // 3. Denti (CylinderGeometry)
@@ -67,6 +70,7 @@ export function createRake({
     // Posizioniamo il dente sotto la traversa
     tooth.position.set(xOffset, -crossbarHeight / 2, -handleLength / 2);
     tooth.castShadow = true;
+    tooth.receiveShadow = true;
     group.add(tooth);
   }
 

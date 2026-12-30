@@ -16,11 +16,26 @@
 import * as THREE from 'three';
 import { createRock, serializeRock, deserializeRock } from './RockGenerator.js';
 import { createBonsai, serializeBonsai, deserializeBonsai } from './BonsaiGenerator.js';
-import { createPond, serializePond, deserializePond, isInsidePond, POND_SURFACE_LIFT, generatePondPebbles } from './PondGenerator.js';
+import {
+  createPond,
+  serializePond,
+  deserializePond,
+  isInsidePond,
+  getPondBedY,
+  getPondSwimMetrics,
+  POND_SURFACE_LIFT,
+  generatePondPebbles,
+} from './PondGenerator.js';
+import {
+  DEFAULT_KOI_COUNT,
+  createKoiCarp,
+  createRandomKoiConfigs,
+  serializeKoi,
+  deserializeKoi,
+} from './KoiGenerator.js';
 import { createRake } from './RakeGenerator.js';
 import { createGong } from './GongGenerator.js';
 import { createMatchbox, createIncense } from './IncenseGenerator.js';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 import { sandBaseTexture } from '../utils/ProceduralTextureFactory.js';
 import {
   GARDEN_WIDTH,
@@ -59,6 +74,7 @@ export class GardenBase {
     this.width = width;
     this.depth = depth;
     this.rocks = [];
+    this.koi = [];
 
     this.group = new THREE.Group();
     this.group.visible = false;
@@ -79,6 +95,7 @@ export class GardenBase {
     this._buildBambooFence();
 
     this.group.add(this.pond);
+    this._addKoi(savedState?.koi ?? null);
 
     const pebbles = generatePondPebbles(this.pond, this.sandTopY);
     if (pebbles) this.group.add(pebbles);
@@ -118,6 +135,7 @@ export class GardenBase {
       version: 2,
       trayHeight: GARDEN_TRAY_HEIGHT,
       pond: serializePond(this.pond),
+      koi: this.koi.map(serializeKoi),
       rocks: this.rocks.map(serializeRock),
       bonsai: serializeBonsai(this.bonsai),
     };
@@ -127,8 +145,10 @@ export class GardenBase {
     const trayHeight = GARDEN_TRAY_HEIGHT;
     const wallThickness = GARDEN_WALL_THICKNESS;
 
-    const trayMaterial = new THREE.MeshMatcapMaterial({
-      matcap: createMatcapTexture(0x5b4632),
+    const trayMaterial = new THREE.MeshStandardMaterial({
+      color: 0x6b533b,
+      roughness: 0.84,
+      metalness: 0.02,
       flatShading: true,
     });
 
@@ -174,6 +194,7 @@ export class GardenBase {
 
     const tray = new THREE.Mesh(trayGeometry, trayMaterial);
     tray.position.y = trayHeight / 2;
+    tray.castShadow = true;
     tray.receiveShadow = true;
     tray.userData.kind = 'sand_tray';
     tray.userData.physics = {
@@ -384,8 +405,10 @@ export class GardenBase {
   _buildBambooFence() {
     const poleRadius = 0.008;
     const poleHeight = 0.12;
-    const poleMaterial = new THREE.MeshMatcapMaterial({
-      matcap: createMatcapTexture(0xc2b280),
+    const poleMaterial = new THREE.MeshStandardMaterial({
+      color: 0xc8b886,
+      roughness: 0.76,
+      metalness: 0.02,
       flatShading: true,
     });
     const poleGeometry = new THREE.CylinderGeometry(poleRadius, poleRadius, poleHeight, 6);
@@ -402,6 +425,7 @@ export class GardenBase {
         this.depth / 2 + 0.015
       );
       pole.castShadow = true;
+      pole.receiveShadow = true;
       this.group.add(pole);
     }
   }
@@ -421,6 +445,45 @@ export class GardenBase {
       cornerZ * (this.depth / 2)
     );
     return pond;
+  }
+
+  /**
+   * Popola il laghetto con 3 carpe Koi scelte a caso tra le 4 varietà
+   * (oppure ripristinate dallo stato salvato), posizionate in coordinate
+   * locali del laghetto ben al di sotto del pelo dell'acqua.
+   */
+  _addKoi(savedKoi = null) {
+    const koiGroup = new THREE.Group();
+    koiGroup.name = 'PondKoiSchool';
+    koiGroup.userData.kind = 'koi_school';
+
+    const metrics = getPondSwimMetrics(this.pond);
+    const koiList =
+      Array.isArray(savedKoi) && savedKoi.length === DEFAULT_KOI_COUNT
+        ? savedKoi.map(deserializeKoi)
+        : createRandomKoiConfigs(DEFAULT_KOI_COUNT).map(createKoiCarp);
+
+    const spreadRadius = Math.min(0.085, metrics.avgRadius * 0.18);
+    const baseAngle = Math.random() * Math.PI * 2;
+
+    koiList.forEach((koi, index) => {
+      const ang = baseAngle + (index / koiList.length) * Math.PI * 2;
+      const lx = metrics.centerLocalX + Math.cos(ang) * spreadRadius;
+      const lz = metrics.centerLocalZ + Math.sin(ang) * spreadRadius;
+      const bedY = getPondBedY(this.pond, lx, lz);
+      const maxY = metrics.waterY - 0.024;
+      const minY = Math.min(maxY - 0.008, bedY + 0.028);
+      const depthFrac = 0.25 + (index / Math.max(1, koiList.length - 1)) * 0.45;
+      const ly = THREE.MathUtils.lerp(maxY, minY, depthFrac);
+
+      koi.position.set(lx, ly, lz);
+      koi.rotation.y = ang + Math.PI * 0.5;
+      koiGroup.add(koi);
+      this.koi.push(koi);
+    });
+
+    this.koiGroup = koiGroup;
+    this.pond.add(koiGroup);
   }
 
   _randomDryPoint({ wallMargin = 0.05, avoidPoint = null, avoidRadius = 0 } = {}) {

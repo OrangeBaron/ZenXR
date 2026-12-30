@@ -23,6 +23,7 @@ import { RakeInteractionManager } from './core/RakeInteractionManager.js';
 import { RockSandInteractionManager } from './core/RockSandInteractionManager.js';
 import { HandSandEraseManager } from './core/HandSandEraseManager.js';
 import { WaterSurfaceManager } from './core/WaterSurfaceManager.js';
+import { KoiBoidsManager } from './core/KoiBoidsManager.js';
 import { GardenLifecycleManager } from './core/GardenLifecycleManager.js';
 import { MatchInteractionManager } from './core/MatchInteractionManager.js';
 import { IncenseManager } from './core/IncenseManager.js';
@@ -203,6 +204,13 @@ async function bootstrap() {
     handTrackingManager
   });
 
+  const koiBoidsManager = new KoiBoidsManager({
+    garden,
+    handTrackingManager,
+    waterSurfaceManager,
+    sceneManager
+  });
+
   const matchManager = new MatchInteractionManager({
     scene: sceneManager.scene,
     garden: garden,
@@ -244,6 +252,7 @@ async function bootstrap() {
     rockSandManager,
     handSandEraseManager,
     waterSurfaceManager,
+    koiBoidsManager,
     matchManager,
     incenseManager,
     onPhysicsRestart: () => {
@@ -270,6 +279,7 @@ async function bootstrap() {
     rockSandManager.update();
     handSandEraseManager.update();
     waterSurfaceManager.update();
+    koiBoidsManager.update();
     matchManager.update(pose);
     incenseManager.update();
 

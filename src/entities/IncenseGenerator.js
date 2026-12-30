@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { createMatcapTexture } from '../utils/MatcapTextureFactory.js';
 
 // --- TEXTURE PROCEDURALI ---
 function createGradientTexture(stops) {
@@ -30,12 +29,12 @@ const burntWoodTexture = createGradientTexture([
 export function createMatchbox() {
     const matchboxGroup = new THREE.Group();
     
-    // Materiali in stile ZenXR (Matcap + flatShading)
-    const boxCoverMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0x1c3144), flatShading: true });
-    const boxStrikeMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0x3d1c1c), flatShading: true });
-    const boxInnerMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0xdddddd), flatShading: true });
-    const woodMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0xc49a6c), flatShading: true });
-    const matchTipMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0xaa2222), flatShading: true });
+    // Materiali illuminati con supporto ombre in stile low-poly ZenXR
+    const boxCoverMat = new THREE.MeshStandardMaterial({ color: 0x243f58, roughness: 0.78, metalness: 0.02, flatShading: true });
+    const boxStrikeMat = new THREE.MeshStandardMaterial({ color: 0x4b2424, roughness: 0.90, metalness: 0.0, flatShading: true });
+    const boxInnerMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.86, metalness: 0.0, flatShading: true });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xc49a6c, roughness: 0.82, metalness: 0.02, flatShading: true });
+    const matchTipMat = new THREE.MeshStandardMaterial({ color: 0xb32626, roughness: 0.72, metalness: 0.04, flatShading: true });
 
     // Cover
     const cover = new THREE.Group();
@@ -48,7 +47,7 @@ export function createMatchbox() {
     const strike2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.002), boxStrikeMat);
     strike2.position.z = -0.039;
     
-    [top, bottom, strike1, strike2].forEach(m => m.castShadow = true);
+    [top, bottom, strike1, strike2].forEach(m => { m.castShadow = true; m.receiveShadow = true; });
     cover.add(top, bottom, strike1, strike2);
     matchboxGroup.add(cover);
 
@@ -66,7 +65,7 @@ export function createMatchbox() {
     const tSide2 = new THREE.Mesh(new THREE.BoxGeometry(0.118, 0.028, 0.002), boxInnerMat);
     tSide2.position.z = -0.037;
     
-    [tBase, tBack, tFront, tSide1, tSide2].forEach(m => m.castShadow = true);
+    [tBase, tBack, tFront, tSide1, tSide2].forEach(m => { m.castShadow = true; m.receiveShadow = true; });
     tray.add(tBase, tBack, tFront, tSide1, tSide2);
 
     // Fiammiferi sparsi nel vassoio
@@ -79,7 +78,8 @@ export function createMatchbox() {
         const mWood = new THREE.Mesh(matchWoodGeo, woodMat);
         const mTip = new THREE.Mesh(matchTipGeo, matchTipMat);
         mTip.position.x = 0.03;
-        mWood.castShadow = true; mTip.castShadow = true;
+        mWood.castShadow = true; mWood.receiveShadow = true;
+        mTip.castShadow = true; mTip.receiveShadow = true;
         
         mGroup.add(mWood, mTip);
         mGroup.position.set((Math.random() - 0.5) * 0.04, -0.012, (Math.random() - 0.5) * 0.05);
@@ -106,9 +106,9 @@ export function createMatchbox() {
 export function createIncense() {
     const incenseSet = new THREE.Group();
     
-    const baseMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0x4a3219), flatShading: true });
-    const ashMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0x3d3530), flatShading: true });
-    const stickMat = new THREE.MeshMatcapMaterial({ matcap: createMatcapTexture(0xd9b382), flatShading: true });
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x5c3e20, roughness: 0.84, metalness: 0.02, flatShading: true });
+    const ashMat = new THREE.MeshStandardMaterial({ color: 0x4c423c, roughness: 0.94, metalness: 0.0, flatShading: true });
+    const stickMat = new THREE.MeshStandardMaterial({ color: 0xd9b382, roughness: 0.80, metalness: 0.02, flatShading: true });
     const glowMat = new THREE.MeshBasicMaterial({ color: 0xff3300 });
 
     // Tavoletta di base (scala 0.1)
@@ -137,7 +137,7 @@ export function createIncense() {
     incenseGlow.position.y = 0.05 + 0.20;
     incenseGlow.visible = false;
     
-    [baseBoard, baseHole, bambooPart, burnPart].forEach(m => m.castShadow = true);
+    [baseBoard, baseHole, bambooPart, burnPart].forEach(m => { m.castShadow = true; m.receiveShadow = true; });
     
     stick.add(bambooPart, burnPart, incenseGlow);
     stick.position.set(0.12, -0.038, 0);
@@ -170,21 +170,31 @@ export function createSingleMatch() {
     const activeWoodMat = new THREE.MeshBasicMaterial({ map: litWoodTexture });
     const activeTipMat = new THREE.MeshBasicMaterial({ color: 0xff3300 });
 
-    // Materiali STATO SPENTO (Tornano a usare il matcap per avere le ombre)
-    const burntWoodMat = new THREE.MeshMatcapMaterial({ 
-        matcap: createMatcapTexture(0xffffff), 
-        map: burntWoodTexture 
+    // Materiali STATO SPENTO (Ricevono luce e ombre)
+    const burntWoodMat = new THREE.MeshStandardMaterial({ 
+        color: 0xffffff,
+        map: burntWoodTexture,
+        roughness: 0.90,
+        metalness: 0.0,
+        flatShading: true,
     });
-    const burntTipMat = new THREE.MeshMatcapMaterial({ 
-        matcap: createMatcapTexture(0x222222) 
+    const burntTipMat = new THREE.MeshStandardMaterial({ 
+        color: 0x262626,
+        roughness: 0.94,
+        metalness: 0.0,
+        flatShading: true,
     });
 
     const woodGeo = new THREE.CylinderGeometry(0.0015, 0.0015, 0.06, 6);
     woodGeo.translate(0, 0.03, 0); 
     const sWood = new THREE.Mesh(woodGeo, activeWoodMat);
+    sWood.castShadow = true;
+    sWood.receiveShadow = true;
 
     const sTip = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0025, 0), activeTipMat);
-    sTip.position.y = 0.06; 
+    sTip.position.y = 0.06;
+    sTip.castShadow = true;
+    sTip.receiveShadow = true; 
     
     const matchFireGroup = new THREE.Group();
     matchFireGroup.position.y = 0.062; 

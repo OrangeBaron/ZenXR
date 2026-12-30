@@ -11,6 +11,9 @@ import * as THREE from 'three';
 import { isInsidePond } from '../entities/PondGenerator.js';
 import { MAX_WATER_RIPPLES } from '../utils/WaterShaderFactory.js';
 
+const HAND_RIPPLE_MIN_SPEED = 0.085; // m/s: sotto questa soglia il dito fermo non genera onde continue
+const HAND_RIPPLE_MIN_MOVE = 0.018;  // m: spostamento minimo dall'ultima onda generata
+
 export class WaterSurfaceManager {
   /**
    * @param {Object} options
@@ -32,12 +35,27 @@ export class WaterSurfaceManager {
     this._nextAmbientTime = 2.8;
 
     this._rockWaterStates = new Map();
-    this._handLastRipple = [0, 0];
+    this._handStates = [
+      this._createHandState(),
+      this._createHandState(),
+    ];
     this._rakeLastRipple = 0;
 
     // Variabili pre-allocate per zero garbage collection nel loop XR
     this._tempPos = new THREE.Vector3();
+    this._prevSmoothPos = new THREE.Vector3();
     this._tempLightDir = new THREE.Vector3();
+  }
+
+  _createHandState() {
+    return {
+      initialized: false,
+      wasInWater: false,
+      smoothPos: new THREE.Vector3(),
+      lastRipplePos: new THREE.Vector3(),
+      smoothSpeed: 0,
+      lastRippleAt: -10,
+    };
   }
 
   /**
@@ -49,6 +67,16 @@ export class WaterSurfaceManager {
     slot.set(localX, localZ, this.elapsed, strength);
     this._rippleCursor = (this._rippleCursor + 1) % MAX_WATER_RIPPLES;
     this._lastRippleTime = this.elapsed;
+  }
+
+  /**
+   * API pubblica per generare un'increspatura esterna (es. guizzo delle carpe Koi
+   * o tocco virtuale) espressa in coordinate locali del laghetto.
+   */
+  spawnRipple(localX, localZ, strength = 0.45) {
+    const uniforms = this.garden?.pond?.userData?.waterUniforms;
+    if (!uniforms) return;
+    this._spawnRipple(uniforms, localX, localZ, strength);
   }
 
   _syncLighting(uniforms) {
@@ -118,29 +146,79 @@ export class WaterSurfaceManager {
     }
   }
 
-  _checkHandRipples(pond, uniforms, waterSurfaceY) {
+  _checkHandRipples(pond, uniforms, waterSurfaceY, dt) {
     const hands = this.handTrackingManager?.hands;
     if (!hands?.length) return;
 
     for (let i = 0; i < hands.length; i++) {
+      let state = this._handStates[i];
+      if (!state) {
+        state = this._createHandState();
+        this._handStates[i] = state;
+      }
+
       const tip = hands[i].joints?.['index-finger-tip'];
-      if (!tip || !tip.visible) continue;
-      if (this.elapsed - this._handLastRipple[i] < 0.22) continue;
+      if (!tip || !tip.visible) {
+        state.initialized = false;
+        state.wasInWater = false;
+        state.smoothSpeed = 0;
+        continue;
+      }
 
       tip.getWorldPosition(this._tempPos);
       this.garden.group.worldToLocal(this._tempPos);
 
-      if (Math.abs(this._tempPos.y - waterSurfaceY) <= 0.025) {
-        if (isInsidePond(pond, this._tempPos.x, this._tempPos.z, -0.008)) {
-          this._spawnRipple(
-            uniforms,
-            this._tempPos.x - pond.position.x,
-            this._tempPos.z - pond.position.z,
-            0.65
-          );
-          this._handLastRipple[i] = this.elapsed;
+      // Filtro anti-jitter sul polpastrello: evita che il tremolio XR del dito fermo generi onde
+      if (!state.initialized || state.smoothPos.distanceTo(this._tempPos) > 0.28) {
+        state.smoothPos.copy(this._tempPos);
+        state.smoothSpeed = 0;
+        state.initialized = true;
+      } else {
+        this._prevSmoothPos.copy(state.smoothPos);
+        const posAlpha = 1 - Math.exp(-dt / 0.05);
+        state.smoothPos.lerp(this._tempPos, posAlpha);
+        const instSpeed = state.smoothPos.distanceTo(this._prevSmoothPos) / Math.max(0.004, dt);
+        const spdAlpha = 1 - Math.exp(-dt / 0.06);
+        state.smoothSpeed += (instSpeed - state.smoothSpeed) * spdAlpha;
+      }
+
+      const x = state.smoothPos.x;
+      const y = state.smoothPos.y;
+      const z = state.smoothPos.z;
+
+      const inWater =
+        y <= waterSurfaceY + 0.025 &&
+        y >= waterSurfaceY - 0.18 &&
+        isInsidePond(pond, x, z, -0.004);
+
+      if (inWater) {
+        const localX = x - pond.position.x;
+        const localZ = z - pond.position.z;
+
+        if (!state.wasInWater) {
+          // 1. Ingresso iniziale in acqua: una singola onda concentrica
+          if (this.elapsed - state.lastRippleAt > 0.25) {
+            const entryStrength = THREE.MathUtils.clamp(0.38 + state.smoothSpeed * 0.75, 0.4, 0.88);
+            this._spawnRipple(uniforms, localX, localZ, entryStrength);
+            state.lastRipplePos.copy(state.smoothPos);
+            state.lastRippleAt = this.elapsed;
+          }
+        } else if (
+          state.smoothSpeed >= HAND_RIPPLE_MIN_SPEED &&
+          this.elapsed - state.lastRippleAt > 0.18
+        ) {
+          // 2. Dito già immerso: genera onde SOLO se si muove oltre la soglia di velocità
+          const moved = Math.hypot(x - state.lastRipplePos.x, z - state.lastRipplePos.z);
+          if (moved >= HAND_RIPPLE_MIN_MOVE) {
+            const moveStrength = THREE.MathUtils.clamp(0.32 + state.smoothSpeed * 1.05, 0.35, 0.92);
+            this._spawnRipple(uniforms, localX, localZ, moveStrength);
+            state.lastRipplePos.copy(state.smoothPos);
+            state.lastRippleAt = this.elapsed;
+          }
         }
       }
+
+      state.wasInWater = inWater;
     }
   }
 
@@ -200,6 +278,11 @@ export class WaterSurfaceManager {
       this._trackedPond = pond;
       this._rockWaterStates.clear();
       this._rippleCursor = 0;
+      for (let i = 0; i < this._handStates.length; i++) {
+        this._handStates[i].initialized = false;
+        this._handStates[i].wasInWater = false;
+        this._handStates[i].smoothSpeed = 0;
+      }
     }
 
     const dt = Math.min(0.05, this.clock.getDelta() || 1 / 60);
@@ -212,7 +295,7 @@ export class WaterSurfaceManager {
 
     const waterSurfaceY = this.garden.sandTopY + (pond.userData.waterY ?? -0.004);
     this._checkRockRipples(pond, uniforms, waterSurfaceY);
-    this._checkHandRipples(pond, uniforms, waterSurfaceY);
+    this._checkHandRipples(pond, uniforms, waterSurfaceY, dt);
     this._checkRakeRipple(pond, uniforms, waterSurfaceY);
     this._maybeSpawnAmbientRipple(pond, uniforms);
   }
