@@ -14,16 +14,20 @@ export class PhysicsManager {
     this.eventQueue = null;
     this.gongPlateColliderHandle = null;
     this.onGongHitCallback = null;
+    this.onRockImpactCallback = null;
     this.meshBodyMap = new Map();
+    this.colliderMap = new Map();
     this.grabbedObjects = new Map();
     this.gardenLimits = null;
     this.rakeMesh = null;
-    
+    this._impactGraceUntil = 0;
+
     // Variabili pre-allocate per evitare garbage collection nel loop
     this._worldPos = new THREE.Vector3();
     this._worldQuat = new THREE.Quaternion();
     this._parentQuat = new THREE.Quaternion();
     this._correctedWorld = new THREE.Vector3();
+    this._impactPos = new THREE.Vector3();
 
     // Nuove variabili pre-allocate per la fisica del grab
     this._tempQ0 = new THREE.Quaternion();
@@ -45,6 +49,9 @@ export class PhysicsManager {
    * Traversa il gruppo e costruisce la simulazione leggendo i metadati fisici.
    */
   addGardenElements(gardenGroup) {
+    // Breve periodo di assestamento iniziale per non far suonare le rocce appena generate
+    this._impactGraceUntil = performance.now() + 550;
+
     gardenGroup.traverse((child) => {
       const phys = child.userData?.physics;
       if (!phys) return;
@@ -125,7 +132,16 @@ export class PhysicsManager {
       if (phys.friction) colliderDesc.setFriction(phys.friction);
       if (phys.restitution) colliderDesc.setRestitution(phys.restitution);
       if (phys.collisionGroups !== undefined) colliderDesc.setCollisionGroups(phys.collisionGroups);
-      this.world.createCollider(colliderDesc, rigidBody);
+      if (phys.activeEvents) {
+        colliderDesc.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+      }
+      const collider = this.world.createCollider(colliderDesc, rigidBody);
+      this.colliderMap.set(collider.handle, {
+        mesh,
+        body: rigidBody,
+        kind: mesh.userData?.kind || 'unknown',
+        id: phys.id || null,
+      });
     }
     this.meshBodyMap.set(mesh, rigidBody);
   }
@@ -178,6 +194,13 @@ export class PhysicsManager {
             colliderDesc.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
           }
           const collider = this.world.createCollider(colliderDesc, rigidBody);
+          this.colliderMap.set(collider.handle, {
+            mesh: group,
+            childMesh: child,
+            body: rigidBody,
+            kind: child.userData?.kind || group.userData?.kind || 'unknown',
+            id: childPhys.id || null,
+          });
           
           // Tracciamento specifico per gli eventi del gong
           if (childPhys.id === 'gong_plate') {
@@ -214,9 +237,19 @@ export class PhysicsManager {
       .setRotation(this._worldQuat);
       
     const rigidBody = this.world.createRigidBody(bodyDesc);
+    const registerTrayCollider = (desc) => {
+      const col = this.world.createCollider(desc, rigidBody);
+      this.colliderMap.set(col.handle, {
+        mesh,
+        body: rigidBody,
+        kind: 'sand_tray',
+        id: null,
+      });
+    };
+
     if (!phys.hasCustomFloor) {
       const floorCollider = RAPIER.ColliderDesc.cuboid(hx, hy, hz);
-      this.world.createCollider(floorCollider, rigidBody);
+      registerTrayCollider(floorCollider);
     } else if (typeof phys.rakeFloorY === 'number') {
       // Piano singolo piatto e ad attrito ZERO dedicato ESCLUSIVAMENTE al rastrello
       // (bit 3 = 0x0008, filtro bit 2 = 0x0004): ferma i denti sul fondo della sabbia
@@ -231,17 +264,17 @@ export class PhysicsManager {
       if (RAPIER.CoefficientCombineRule) {
         rakeFloor.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
       }
-      this.world.createCollider(rakeFloor, rigidBody);
+      registerTrayCollider(rakeFloor);
     }
     const wallGroups = phys.wallGroups || 0x00020001;
     const wallH = phys.wallHeight || 1.0;
     const wallT = phys.wallThickness || 0.05;
     // Le pareti scendono sotto la base per contenere anche i sassi affondati nel laghetto
     const wallCenterY = wallH - 0.28;
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(-hx - wallT, wallCenterY, 0).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(hx + wallT, wallCenterY, 0).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, -hz - wallT).setCollisionGroups(wallGroups), rigidBody);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, hz + wallT).setCollisionGroups(wallGroups), rigidBody);
+    registerTrayCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(-hx - wallT, wallCenterY, 0).setCollisionGroups(wallGroups));
+    registerTrayCollider(RAPIER.ColliderDesc.cuboid(wallT, wallH, hz).setTranslation(hx + wallT, wallCenterY, 0).setCollisionGroups(wallGroups));
+    registerTrayCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, -hz - wallT).setCollisionGroups(wallGroups));
+    registerTrayCollider(RAPIER.ColliderDesc.cuboid(hx + wallT * 2, wallH, wallT).setTranslation(0, wallCenterY, hz + wallT).setCollisionGroups(wallGroups));
     this.meshBodyMap.set(mesh, rigidBody);
   }
 
@@ -345,16 +378,123 @@ export class PhysicsManager {
     }
   }
 
-  _processCollisionEvents() {
-    if (this.eventQueue && this.onGongHitCallback) {
-      this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
-        if (started) {
-          if (handle1 === this.gongPlateColliderHandle || handle2 === this.gongPlateColliderHandle) {
-            this.onGongHitCallback();
-          }
-        }
-      });
+  _capturePreStepVelocities() {
+    for (const [, body] of this.meshBodyMap) {
+      if (body.bodyType() === RAPIER.RigidBodyType.Dynamic && !body.isSleeping()) {
+        const lv = body.linvel();
+        body._preVx = lv.x;
+        body._preVy = lv.y;
+        body._preVz = lv.z;
+        const av = body.angvel();
+        body._preAvx = av.x;
+        body._preAvy = av.y;
+        body._preAvz = av.z;
+      } else {
+        body._preVx = 0;
+        body._preVy = 0;
+        body._preVz = 0;
+        body._preAvx = 0;
+        body._preAvy = 0;
+        body._preAvz = 0;
+      }
     }
+  }
+
+  _processCollisionEvents() {
+    if (!this.eventQueue) return;
+
+    const inGrace = performance.now() < this._impactGraceUntil;
+
+    this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
+      if (!started) return;
+
+      // 1. Impatto sul piatto del gong
+      if (handle1 === this.gongPlateColliderHandle || handle2 === this.gongPlateColliderHandle) {
+        if (this.onGongHitCallback) {
+          const otherHandle = handle1 === this.gongPlateColliderHandle ? handle2 : handle1;
+          const other = this.colliderMap.get(otherHandle);
+          let strikerSpeed = 0.6;
+          if (other?.body) {
+            const linSpeed = Math.hypot(
+              other.body._preVx || 0,
+              other.body._preVy || 0,
+              other.body._preVz || 0
+            );
+            // Considera anche la rotazione del manico del rastrello (braccio ~20 cm)
+            const angTipSpeed =
+              Math.hypot(
+                other.body._preAvx || 0,
+                other.body._preAvy || 0,
+                other.body._preAvz || 0
+              ) * 0.2;
+            strikerSpeed = linSpeed + angTipSpeed;
+          }
+          const strength = THREE.MathUtils.clamp(0.45 + strikerSpeed * 0.6, 0.45, 1.0);
+          this.onGongHitCallback(strength);
+        }
+        return;
+      }
+
+      // 2. Urti fisici delle rocce (filtrati durante il breve assestamento iniziale)
+      if (inGrace || !this.onRockImpactCallback) return;
+
+      const e1 = this.colliderMap.get(handle1);
+      const e2 = this.colliderMap.get(handle2);
+      if (!e1 || !e2) return;
+
+      const isRock1 = e1.kind === 'rock';
+      const isRock2 = e2.kind === 'rock';
+      if (!isRock1 && !isRock2) return;
+
+      const b1 = e1.body;
+      const b2 = e2.body;
+      const relSpeed = Math.hypot(
+        (b1._preVx || 0) - (b2._preVx || 0),
+        (b1._preVy || 0) - (b2._preVy || 0),
+        (b1._preVz || 0) - (b2._preVz || 0)
+      );
+
+      // Filtra micro-contatti di assestamento di Rapier
+      if (relSpeed < 0.055) return;
+
+      // Calibrato sulla gravità addolcita di ZenXR (g = -2.0 m/s²)
+      const intensity = THREE.MathUtils.clamp(
+        Math.pow((relSpeed - 0.04) / 0.72, 0.72),
+        0.08,
+        1.0
+      );
+
+      const rockEntry = isRock1 ? e1 : e2;
+      const otherEntry = isRock1 ? e2 : e1;
+
+      const t1 = rockEntry.body.translation();
+      if (isRock1 && isRock2) {
+        const t2 = otherEntry.body.translation();
+        this._impactPos.set(
+          (t1.x + t2.x) * 0.5,
+          (t1.y + t2.y) * 0.5,
+          (t1.z + t2.z) * 0.5
+        );
+      } else {
+        this._impactPos.set(t1.x, t1.y, t1.z);
+      }
+
+      let surface = 'wood';
+      if (otherEntry.kind === 'rock') {
+        surface = 'rock';
+      } else if (otherEntry.kind === 'sand_physics_floor' || otherEntry.kind === 'pond_wet_sand') {
+        surface = 'sand';
+      } else if (otherEntry.kind === 'pond_bed') {
+        surface = 'pond_bed';
+      }
+
+      this.onRockImpactCallback({
+        intensity,
+        worldPos: this._impactPos,
+        surface,
+        rockRadius: rockEntry.mesh?.userData?.radius || 0.032,
+      });
+    });
   }
 
   _enforceGardenLimits(mesh, body) {
@@ -386,6 +526,7 @@ export class PhysicsManager {
     if (dt === 0) dt = 1 / 60;
     
     this._applyGrabVelocities(dt);
+    this._capturePreStepVelocities();
     this.world.step(this.eventQueue);
     this._processCollisionEvents();
     
@@ -474,9 +615,11 @@ export class PhysicsManager {
       this.world.removeRigidBody(body);
     });
     this.meshBodyMap.clear();
+    this.colliderMap.clear();
     this.grabbedObjects.clear();
     this.gongPlateColliderHandle = null;
     this.onGongHitCallback = null;
+    this.onRockImpactCallback = null;
     this.rakeMesh = null;
   }
 }

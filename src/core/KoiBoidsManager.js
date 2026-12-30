@@ -86,17 +86,20 @@ export class KoiBoidsManager {
    * @param {import('./HandTrackingManager.js').HandTrackingManager} [options.handTrackingManager]
    * @param {import('./WaterSurfaceManager.js').WaterSurfaceManager} [options.waterSurfaceManager]
    * @param {import('./SceneManager.js').SceneManager} [options.sceneManager]
+   * @param {import('./AudioManager.js').AudioManager} [options.audioManager]
    */
   constructor({
     garden,
     handTrackingManager = null,
     waterSurfaceManager = null,
     sceneManager = null,
+    audioManager = null,
   }) {
     this.garden = garden;
     this.handTrackingManager = handTrackingManager;
     this.waterSurfaceManager = waterSurfaceManager;
     this.sceneManager = sceneManager;
+    this.audioManager = audioManager;
 
     this.clock = new THREE.Clock();
     this.elapsed = 0;
@@ -145,6 +148,7 @@ export class KoiBoidsManager {
     // Scratch pre-allocati per query bordo e collisione capsule 3D
     this._boundaryInfo = { minClear: 1, nx: 0, nz: 0 };
     this._capOut = { dist: 0, nx: 0, ny: 0, nz: 0 };
+    this._audioWorldPos = new THREE.Vector3();
 
     this._bindDesktopPreviewPointer();
   }
@@ -253,6 +257,8 @@ export class KoiBoidsManager {
         scatterX: Math.sin(yaw),
         scatterZ: Math.cos(yaw),
         lastRippleAt: -10,
+        lastAudioSwimAt: -10,
+        lastSurfaceAudioAt: -10,
       });
     }
   }
@@ -605,17 +611,27 @@ export class KoiBoidsManager {
         if (inPond && this.waterSurfaceManager) {
           if (!this._desktopWasInPond && this.elapsed - this._desktopLastRippleAt > 0.24) {
             this.waterSurfaceManager.spawnRipple(this._tempPos.x, this._tempPos.z, 0.48);
+            if (this.audioManager) {
+              this._audioWorldPos.copy(this._tempPos);
+              pond.localToWorld(this._audioWorldPos);
+              this.audioManager.playWaterTouch(this._audioWorldPos, 0.72);
+            }
             this._desktopLastRippleAt = this.elapsed;
-          } else if (
-            pointerTracker.smoothSpeed >= 0.085 &&
-            this.elapsed - this._desktopLastRippleAt > 0.18
-          ) {
-            this.waterSurfaceManager.spawnRipple(
-              this._tempPos.x,
-              this._tempPos.z,
-              THREE.MathUtils.clamp(0.32 + pointerTracker.smoothSpeed * 1.0, 0.35, 0.9)
-            );
-            this._desktopLastRippleAt = this.elapsed;
+          } else if (pointerTracker.smoothSpeed >= 0.085) {
+            if (this.audioManager) {
+              const wakeNorm = THREE.MathUtils.clamp((pointerTracker.smoothSpeed - 0.085) / 0.52, 0.06, 1.0);
+              this._audioWorldPos.copy(this._tempPos);
+              pond.localToWorld(this._audioWorldPos);
+              this.audioManager.reportPondWake(wakeNorm, this._audioWorldPos);
+            }
+            if (this.elapsed - this._desktopLastRippleAt > 0.18) {
+              this.waterSurfaceManager.spawnRipple(
+                this._tempPos.x,
+                this._tempPos.z,
+                THREE.MathUtils.clamp(0.32 + pointerTracker.smoothSpeed * 1.0, 0.35, 0.9)
+              );
+              this._desktopLastRippleAt = this.elapsed;
+            }
           }
         }
         this._desktopWasInPond = inPond;
@@ -769,6 +785,13 @@ export class KoiBoidsManager {
     ) {
       this.waterSurfaceManager.spawnRipple(boid.pos.x, boid.pos.z, 0.34);
       boid.lastRippleAt = this.elapsed;
+    }
+
+    if (this.audioManager && this.elapsed - boid.lastAudioSwimAt > 0.75) {
+      this._audioWorldPos.copy(boid.pos);
+      pond.localToWorld(this._audioWorldPos);
+      this.audioManager.playKoiSwim(this._audioWorldPos, intensity);
+      boid.lastAudioSwimAt = this.elapsed;
     }
   }
 
@@ -1069,6 +1092,20 @@ export class KoiBoidsManager {
           this._attractPos.y - 0.004 - 0.012 * b.index
         );
         targetY = THREE.MathUtils.lerp(targetY, desiredCuriousY, curiosity * 0.94);
+
+        // Quando la carpa curiosa affiora molto vicino al dito fermo, emette un dolce bloop di superficie
+        if (
+          this.audioManager &&
+          curiosity > 0.68 &&
+          distToFinger < 0.075 &&
+          m.waterY - b.pos.y < 0.032 &&
+          this.elapsed - b.lastSurfaceAudioAt > 4.5
+        ) {
+          this._audioWorldPos.copy(b.pos);
+          pond.localToWorld(this._audioWorldPos);
+          this.audioManager.playKoiSurface(this._audioWorldPos);
+          b.lastSurfaceAudioAt = this.elapsed;
+        }
       } else if (isFleeing) {
         const diveDepth = Math.min(0.115, b.preferredDepth + 0.038);
         targetY = THREE.MathUtils.lerp(targetY, m.waterY - diveDepth, b.fleeIntensity * 0.85);

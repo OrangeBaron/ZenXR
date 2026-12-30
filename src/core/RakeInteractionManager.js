@@ -4,6 +4,8 @@
  * calcola i segmenti di tratto validi ed invia il comando di disegno al SandSurfaceManager.
  */
 import * as THREE from 'three';
+import { GARDEN_WIDTH, GARDEN_DEPTH } from '../utils/GardenLayout.js';
+import { isInsidePond } from '../entities/PondGenerator.js';
 
 export class RakeInteractionManager {
   /**
@@ -11,14 +13,18 @@ export class RakeInteractionManager {
    * @param {import('../entities/GardenBase.js').GardenBase} options.garden
    * @param {import('./SandSurfaceManager.js').SandSurfaceManager} options.sandSurfaceManager
    * @param {import('./StateManager.js').StateManager} options.stateManager
+   * @param {import('./AudioManager.js').AudioManager} [options.audioManager]
    */
-  constructor({ garden, sandSurfaceManager, stateManager }) {
+  constructor({ garden, sandSurfaceManager, stateManager, audioManager = null }) {
     this.garden = garden;
     this.sandSurfaceManager = sandSurfaceManager;
     this.stateManager = stateManager;
+    this.audioManager = audioManager;
 
-    // Vettore pre-allocato per evitare garbage collection nel loop
+    // Vettori pre-allocati per evitare garbage collection nel loop
     this._tempToothPos = new THREE.Vector3();
+    this._audioWorldPos = new THREE.Vector3();
+    this._lastUpdateMs = 0;
   }
 
   /**
@@ -28,9 +34,24 @@ export class RakeInteractionManager {
     // Se il rastrello non esiste o il giardino è invisibile (non ancora piazzato in AR)
     if (!this.garden.rake || !this.garden.group.visible) return;
 
+    const nowMs = performance.now();
+    const dt = this._lastUpdateMs > 0
+      ? THREE.MathUtils.clamp((nowMs - this._lastUpdateMs) / 1000, 1 / 120, 1 / 20)
+      : 1 / 60;
+    this._lastUpdateMs = nowMs;
+
     this.garden.rake.updateMatrixWorld(true);
 
+    const halfW = GARDEN_WIDTH * 0.5;
+    const halfD = GARDEN_DEPTH * 0.5;
+    const pond = this.garden.pond;
+
     const segments = [];
+    let audioDistSum = 0;
+    let audioToothCount = 0;
+    let audioSumX = 0;
+    let audioSumZ = 0;
+
     // I denti del rastrello sono i figli dal terzo in poi (i primi due sono manico e traversa)
     const teeth = this.garden.rake.children.slice(2);
     
@@ -53,6 +74,19 @@ export class RakeInteractionManager {
           const dist = Math.hypot(currentPos.x - tooth.userData.lastPos.x, currentPos.z - tooth.userData.lastPos.z);
           if (dist > 0.0005) { 
             segments.push({ start: tooth.userData.lastPos, end: currentPos });
+
+            // Raccoglie velocità e baricentro SOLO sui denti effettivamente nella sabbia asciutta
+            const inDrySand =
+              Math.abs(currentPos.x) <= halfW &&
+              Math.abs(currentPos.z) <= halfD &&
+              (!pond || !isInsidePond(pond, currentPos.x, currentPos.z, 0.008));
+            if (inDrySand) {
+              audioDistSum += dist;
+              audioSumX += currentPos.x;
+              audioSumZ += currentPos.z;
+              audioToothCount++;
+            }
+
             tooth.userData.lastPos = currentPos;
           }
         } else {
@@ -62,6 +96,20 @@ export class RakeInteractionManager {
       } else {
         // Il dente si è sollevato, resettiamo il tracciamento
         tooth.userData.lastPos = null;
+      }
+    }
+
+    if (audioToothCount > 0 && this.audioManager) {
+      const avgSpeedMps = (audioDistSum / audioToothCount) / dt;
+      const normSpeed = THREE.MathUtils.clamp((avgSpeedMps - 0.012) / 0.38, 0, 1);
+      if (normSpeed > 0.01) {
+        this._audioWorldPos.set(
+          audioSumX / audioToothCount,
+          this.garden.sandTopY,
+          audioSumZ / audioToothCount
+        );
+        this.garden.group.localToWorld(this._audioWorldPos);
+        this.audioManager.reportSandMotion(normSpeed, this._audioWorldPos, 'rake');
       }
     }
 

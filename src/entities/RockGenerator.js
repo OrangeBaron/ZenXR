@@ -497,6 +497,7 @@ export function createRock({
       linearDamping: 0.6,
       angularDamping: 0.65,
       ccdEnabled: true,
+      activeEvents: true,
       // Membro bit 0 (0x0001), collide con tutto tranne bit 3 (0x0008 = piano stop solo-rastrello)
       collisionGroups: 0x0001FFF7,
     },

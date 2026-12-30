@@ -28,12 +28,21 @@ import { GardenLifecycleManager } from './core/GardenLifecycleManager.js';
 import { MatchInteractionManager } from './core/MatchInteractionManager.js';
 import { IncenseManager } from './core/IncenseManager.js';
 import { AutoSaveManager } from './core/AutoSaveManager.js';
+import { AudioManager } from './core/AudioManager.js';
 
 function removeBootOverlay() {
   document.getElementById('boot')?.remove();
 }
 
-function createDebugGUI(sceneManager, placementPreview, lifecycleManager, stateManager, sandSurfaceManager, onResetMemory) {
+function createDebugGUI(
+  sceneManager,
+  placementPreview,
+  lifecycleManager,
+  stateManager,
+  sandSurfaceManager,
+  audioManager,
+  onResetMemory
+) {
   const gui = new GUI({ title: 'ZenXR - Debug' });
 
   const lightsFolder = gui.addFolder('Illuminazione (provvisoria)');
@@ -58,6 +67,7 @@ function createDebugGUI(sceneManager, placementPreview, lifecycleManager, stateM
             garden.group.rotation.set(0, Math.PI, 0);
             garden.group.visible = true;
           }
+          audioManager.unlock();
           startGardenPhysics();
         },
       },
@@ -71,6 +81,25 @@ function createDebugGUI(sceneManager, placementPreview, lifecycleManager, stateM
       stateManager.notifyChange();
     } }, 'pulisciSabbia')
     .name('Pulisci Sabbia (Debug)');
+
+  const audioFolder = gui.addFolder('Audio');
+  const audioControls = {
+    volume: audioManager.params.masterVolume,
+    riverbero: audioManager.params.reverbMix,
+    muto: audioManager.isMuted,
+  };
+  audioFolder
+    .add(audioControls, 'volume', 0, 1, 0.01)
+    .name('Master')
+    .onChange((v) => audioManager.setMasterVolume(v));
+  audioFolder
+    .add(audioControls, 'riverbero', 0, 0.6, 0.01)
+    .name('Riverbero')
+    .onChange((v) => audioManager.setReverbMix(v));
+  audioFolder
+    .add(audioControls, 'muto')
+    .name('Muto')
+    .onChange((m) => audioManager.setMute(m));
 
   const memoryFolder = gui.addFolder('Memoria');
   memoryFolder
@@ -97,12 +126,15 @@ async function bootstrap() {
   const placementPreview = new PlacementPreview();
   sceneManager.scene.add(placementPreview.mesh);
 
+  let audioManager = null;
+
   const xrInteractionManager = new XRInteractionManager({
     renderer: sceneManager.renderer,
     placementPreview,
     targetGroup: new THREE.Group(),
     onPlace: () => {
       console.log('[ZenXR] Giardino posizionato sulla superficie reale.');
+      audioManager?.unlock();
       startGardenPhysics();
     }
   });
@@ -117,6 +149,11 @@ async function bootstrap() {
   const garden = await lifecycleManager.initGarden();
   xrInteractionManager.targetGroup = garden.group;
 
+  audioManager = new AudioManager({
+    sceneManager,
+    garden,
+  });
+
   let physicsReady = false;
   startGardenPhysics = () => {
     if (physicsReady) return;
@@ -129,11 +166,13 @@ async function bootstrap() {
     const gongManager = new GongInteractionManager({
       gong: activeGarden.gong,
       gardenGroup: activeGarden.group,
-      onReset: () => lifecycleManager.resetGarden()
+      onReset: () => lifecycleManager.resetGarden(),
+      audioManager,
     });
     
-    // Assegnamo la callback di impatto al gong
-    physicsManager.onGongHitCallback = () => gongManager.handleHit();
+    // Colleghiamo le callback di impatto fisico a gong e audio rocce
+    physicsManager.onGongHitCallback = (strength) => gongManager.handleHit(strength);
+    physicsManager.onRockImpactCallback = (impact) => audioManager.playRockImpact(impact);
   };
 
   const stateManager = new StateManager();
@@ -144,20 +183,31 @@ async function bootstrap() {
     sandSurfaceManager
   });
 
-  const gui = createDebugGUI(sceneManager, placementPreview, lifecycleManager, stateManager, sandSurfaceManager, () => {
-    clearGardenState();
-    window.location.reload();
-  });
+  const gui = createDebugGUI(
+    sceneManager,
+    placementPreview,
+    lifecycleManager,
+    stateManager,
+    sandSurfaceManager,
+    audioManager,
+    () => {
+      clearGardenState();
+      window.location.reload();
+    }
+  );
 
   const xrManager = new XRManager({
     renderer: sceneManager.renderer,
     onSessionStart: () => {
       gui.domElement.style.display = 'none';
+      audioManager.onXRSessionStart();
     },
     onSessionEnd: () => {
       gui.domElement.style.display = '';
+      audioManager.onXRSessionEnd();
     },
   });
+  audioManager.bindUnlockElement(xrManager.button);
 
   const leafFallManager = new LeafFallManager({
     scene: sceneManager.scene,
@@ -182,57 +232,69 @@ async function bootstrap() {
   const rakeManager = new RakeInteractionManager({
     garden,
     sandSurfaceManager,
-    stateManager
+    stateManager,
+    audioManager,
   });
 
   const rockSandManager = new RockSandInteractionManager({
     garden,
     sandSurfaceManager,
-    stateManager
+    stateManager,
+    audioManager,
   });
 
   const handSandEraseManager = new HandSandEraseManager({
     garden,
     handTrackingManager,
     sandSurfaceManager,
-    stateManager
+    stateManager,
+    audioManager,
   });
 
   const waterSurfaceManager = new WaterSurfaceManager({
     garden,
     sceneManager,
-    handTrackingManager
+    handTrackingManager,
+    audioManager,
   });
 
   const koiBoidsManager = new KoiBoidsManager({
     garden,
     handTrackingManager,
     waterSurfaceManager,
-    sceneManager
+    sceneManager,
+    audioManager,
   });
 
   const matchManager = new MatchInteractionManager({
     scene: sceneManager.scene,
     garden: garden,
-    stateManager: stateManager
+    stateManager: stateManager,
+    audioManager,
   });
 
   const incenseManager = new IncenseManager({
     scene: sceneManager.scene,
     garden: garden,
-    stateManager: stateManager
+    stateManager: stateManager,
+    audioManager,
   });
 
   // --- EVENT ROUTER ---
+  const audioEventPos = new THREE.Vector3();
   stateManager.onChange((event) => {
     const detail = event.detail;
     if (!detail) return;
 
     if (detail.action === 'interactable_grabbed') {
+      audioManager.unlock();
       if (detail.kind === 'matchbox') {
         stateManager.notifyChange({ action: 'spawn_match', hand: detail.hand, anchor: detail.anchor });
       } else if (detail.kind === 'incense') {
         stateManager.notifyChange({ action: 'reset_incense' });
+      } else if (detail.kind === 'leaf' && detail.object) {
+        detail.object.getWorldPosition(audioEventPos);
+        audioManager.playLeafPluck(audioEventPos);
       }
     } 
     else if (detail.action === 'interactable_released') {
@@ -255,6 +317,7 @@ async function bootstrap() {
     koiBoidsManager,
     matchManager,
     incenseManager,
+    audioManager,
     onPhysicsRestart: () => {
       physicsReady = false;
       startGardenPhysics();
@@ -284,6 +347,7 @@ async function bootstrap() {
     incenseManager.update();
 
     sceneManager.render();
+    audioManager.update();
   });
 }
 

@@ -31,18 +31,22 @@ export class HandSandEraseManager {
    * @param {import('./HandTrackingManager.js').HandTrackingManager} options.handTrackingManager
    * @param {import('./SandSurfaceManager.js').SandSurfaceManager} options.sandSurfaceManager
    * @param {import('./StateManager.js').StateManager} options.stateManager
+   * @param {import('./AudioManager.js').AudioManager} [options.audioManager]
    */
-  constructor({ garden, handTrackingManager, sandSurfaceManager, stateManager }) {
+  constructor({ garden, handTrackingManager, sandSurfaceManager, stateManager, audioManager = null }) {
     this.garden = garden;
     this.handTrackingManager = handTrackingManager;
     this.sandSurfaceManager = sandSurfaceManager;
     this.stateManager = stateManager;
+    this.audioManager = audioManager;
 
     this._trackedGardenGroup = null;
     // Stato per ogni coppia (handIndex, jointIndex) senza allocazioni nel loop
     this._jointStates = new Map();
     this._stamps = [];
     this._tempPos = new THREE.Vector3();
+    this._audioWorldPos = new THREE.Vector3();
+    this._lastUpdateMs = 0;
   }
 
   _resetHandStates(handIndex) {
@@ -70,7 +74,17 @@ export class HandSandEraseManager {
     const sandTopY = this.garden.sandTopY;
     const pond = this.garden.pond;
 
+    const nowMs = performance.now();
+    const dt = this._lastUpdateMs > 0
+      ? THREE.MathUtils.clamp((nowMs - this._lastUpdateMs) / 1000, 1 / 120, 1 / 20)
+      : 1 / 60;
+    this._lastUpdateMs = nowMs;
+
     this._stamps.length = 0;
+    let maxMoveDist = 0;
+    let moveSumX = 0;
+    let moveSumZ = 0;
+    let moveCount = 0;
 
     for (let h = 0; h < hands.length; h++) {
       const hand = hands[h];
@@ -148,11 +162,26 @@ export class HandSandEraseManager {
                 diameterZ: d,
               });
             }
+            if (dist > maxMoveDist) maxMoveDist = dist;
+            moveSumX += x;
+            moveSumZ += z;
+            moveCount++;
+
             state.lastX = x;
             state.lastZ = z;
             state.lastDiam = diameter;
           }
         }
+      }
+    }
+
+    if (moveCount > 0 && this.audioManager) {
+      const speedMps = maxMoveDist / dt;
+      const normSpeed = THREE.MathUtils.clamp((speedMps - 0.018) / 0.45, 0, 1);
+      if (normSpeed > 0.01) {
+        this._audioWorldPos.set(moveSumX / moveCount, sandTopY, moveSumZ / moveCount);
+        this.garden.group.localToWorld(this._audioWorldPos);
+        this.audioManager.reportSandMotion(normSpeed, this._audioWorldPos, 'hand');
       }
     }
 

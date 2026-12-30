@@ -14,16 +14,20 @@ export class RockSandInteractionManager {
    * @param {import('../entities/GardenBase.js').GardenBase} options.garden
    * @param {import('./SandSurfaceManager.js').SandSurfaceManager} options.sandSurfaceManager
    * @param {import('./StateManager.js').StateManager} options.stateManager
+   * @param {import('./AudioManager.js').AudioManager} [options.audioManager]
    */
-  constructor({ garden, sandSurfaceManager, stateManager }) {
+  constructor({ garden, sandSurfaceManager, stateManager, audioManager = null }) {
     this.garden = garden;
     this.sandSurfaceManager = sandSurfaceManager;
     this.stateManager = stateManager;
+    this.audioManager = audioManager;
 
     // Stato per-roccia (ultima posizione/dimensione impressa) per evitare
     // scritture inutili sull'FBO quando i sassi sono fermi.
     this._rockStates = new Map();
     this._imprints = [];
+    this._audioWorldPos = new THREE.Vector3();
+    this._lastUpdateMs = 0;
   }
 
   /**
@@ -57,7 +61,16 @@ export class RockSandInteractionManager {
     const sandTopY = this.garden.sandTopY;
     const pond = this.garden.pond;
 
+    const nowMs = performance.now();
+    const dt = this._lastUpdateMs > 0
+      ? THREE.MathUtils.clamp((nowMs - this._lastUpdateMs) / 1000, 1 / 120, 1 / 20)
+      : 1 / 60;
+    this._lastUpdateMs = nowMs;
+
     this._imprints.length = 0;
+    let maxRockSlideDist = 0;
+    let slideX = 0;
+    let slideZ = 0;
 
     for (let i = 0; i < this.garden.rocks.length; i++) {
       const rock = this.garden.rocks[i];
@@ -134,6 +147,11 @@ export class RockSandInteractionManager {
               diameterZ: THREE.MathUtils.lerp(state.lastDiamZ, diamZ, t),
             });
           }
+          if (dist > maxRockSlideDist) {
+            maxRockSlideDist = dist;
+            slideX = x;
+            slideZ = z;
+          }
           state.lastX = x;
           state.lastZ = z;
           state.lastDiamX = diamX;
@@ -143,6 +161,16 @@ export class RockSandInteractionManager {
           state.lastDiamX = diamX;
           state.lastDiamZ = diamZ;
         }
+      }
+    }
+
+    if (maxRockSlideDist > 0 && this.audioManager) {
+      const speedMps = maxRockSlideDist / dt;
+      const normSpeed = THREE.MathUtils.clamp((speedMps - 0.016) / 0.40, 0, 1);
+      if (normSpeed > 0.01) {
+        this._audioWorldPos.set(slideX, sandTopY, slideZ);
+        this.garden.group.localToWorld(this._audioWorldPos);
+        this.audioManager.reportSandMotion(normSpeed, this._audioWorldPos, 'rock');
       }
     }
 

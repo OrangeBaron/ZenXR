@@ -20,11 +20,13 @@ export class WaterSurfaceManager {
    * @param {import('../entities/GardenBase.js').GardenBase} options.garden
    * @param {import('./SceneManager.js').SceneManager} options.sceneManager
    * @param {import('./HandTrackingManager.js').HandTrackingManager} [options.handTrackingManager]
+   * @param {import('./AudioManager.js').AudioManager} [options.audioManager]
    */
-  constructor({ garden, sceneManager, handTrackingManager = null }) {
+  constructor({ garden, sceneManager, handTrackingManager = null, audioManager = null }) {
     this.garden = garden;
     this.sceneManager = sceneManager;
     this.handTrackingManager = handTrackingManager;
+    this.audioManager = audioManager;
 
     this.clock = new THREE.Clock();
     this.elapsed = 0;
@@ -45,6 +47,7 @@ export class WaterSurfaceManager {
     this._tempPos = new THREE.Vector3();
     this._prevSmoothPos = new THREE.Vector3();
     this._tempLightDir = new THREE.Vector3();
+    this._audioWorldPos = new THREE.Vector3();
   }
 
   _createHandState() {
@@ -124,10 +127,15 @@ export class WaterSurfaceManager {
         this._rockWaterStates.set(rock, state);
       }
 
-      // 1. Ingresso in acqua (tuffo del sasso): increspatura netta
+      // 1. Ingresso in acqua (tuffo del sasso): increspatura netta + suono plunk spazializzato
       if (isBelowSurface && !state.wasBelow && this.elapsed - state.lastRippleAt > 0.20) {
         const strength = THREE.MathUtils.clamp(0.65 + radius * 10.0, 0.75, 1.15);
         this._spawnRipple(uniforms, rx - pond.position.x, rz - pond.position.z, strength);
+        if (this.audioManager) {
+          this._audioWorldPos.set(rx, waterSurfaceY, rz);
+          this.garden.group.localToWorld(this._audioWorldPos);
+          this.audioManager.playWaterPlunk(this._audioWorldPos, strength);
+        }
         state.lastRippleAt = this.elapsed;
         state.lastX = rx;
         state.lastZ = rz;
@@ -136,6 +144,11 @@ export class WaterSurfaceManager {
         const moved = Math.hypot(rx - state.lastX, rz - state.lastZ);
         if (moved > 0.014) {
           this._spawnRipple(uniforms, rx - pond.position.x, rz - pond.position.z, 0.52);
+          if (this.audioManager) {
+            this._audioWorldPos.set(rx, waterSurfaceY, rz);
+            this.garden.group.localToWorld(this._audioWorldPos);
+            this.audioManager.playWaterTouch(this._audioWorldPos, 0.45);
+          }
           state.lastRippleAt = this.elapsed;
           state.lastX = rx;
           state.lastZ = rz;
@@ -196,24 +209,40 @@ export class WaterSurfaceManager {
         const localZ = z - pond.position.z;
 
         if (!state.wasInWater) {
-          // 1. Ingresso iniziale in acqua: una singola onda concentrica
+          // 1. Ingresso iniziale in acqua: una singola onda concentrica + suono tocco acqua
           if (this.elapsed - state.lastRippleAt > 0.25) {
             const entryStrength = THREE.MathUtils.clamp(0.38 + state.smoothSpeed * 0.75, 0.4, 0.88);
             this._spawnRipple(uniforms, localX, localZ, entryStrength);
+            if (this.audioManager) {
+              this._audioWorldPos.set(x, waterSurfaceY, z);
+              this.garden.group.localToWorld(this._audioWorldPos);
+              this.audioManager.playWaterTouch(this._audioWorldPos, entryStrength);
+            }
             state.lastRipplePos.copy(state.smoothPos);
             state.lastRippleAt = this.elapsed;
           }
-        } else if (
-          state.smoothSpeed >= HAND_RIPPLE_MIN_SPEED &&
-          this.elapsed - state.lastRippleAt > 0.18
-        ) {
-          // 2. Dito già immerso: genera onde SOLO se si muove oltre la soglia di velocità
-          const moved = Math.hypot(x - state.lastRipplePos.x, z - state.lastRipplePos.z);
-          if (moved >= HAND_RIPPLE_MIN_MOVE) {
-            const moveStrength = THREE.MathUtils.clamp(0.32 + state.smoothSpeed * 1.05, 0.35, 0.92);
-            this._spawnRipple(uniforms, localX, localZ, moveStrength);
-            state.lastRipplePos.copy(state.smoothPos);
-            state.lastRippleAt = this.elapsed;
+        } else if (state.smoothSpeed >= HAND_RIPPLE_MIN_SPEED) {
+          // Scia sonora liquida continua proporzionale alla velocità del dito in acqua
+          if (this.audioManager) {
+            const wakeNorm = THREE.MathUtils.clamp(
+              (state.smoothSpeed - HAND_RIPPLE_MIN_SPEED) / 0.52,
+              0.05,
+              1.0
+            );
+            this._audioWorldPos.set(x, waterSurfaceY, z);
+            this.garden.group.localToWorld(this._audioWorldPos);
+            this.audioManager.reportPondWake(wakeNorm, this._audioWorldPos);
+          }
+
+          // 2. Dito già immerso: genera onde visive SOLO se si muove oltre la soglia di velocità
+          if (this.elapsed - state.lastRippleAt > 0.18) {
+            const moved = Math.hypot(x - state.lastRipplePos.x, z - state.lastRipplePos.z);
+            if (moved >= HAND_RIPPLE_MIN_MOVE) {
+              const moveStrength = THREE.MathUtils.clamp(0.32 + state.smoothSpeed * 1.05, 0.35, 0.92);
+              this._spawnRipple(uniforms, localX, localZ, moveStrength);
+              state.lastRipplePos.copy(state.smoothPos);
+              state.lastRippleAt = this.elapsed;
+            }
           }
         }
       }
@@ -242,6 +271,11 @@ export class WaterSurfaceManager {
           this._tempPos.z - pond.position.z,
           0.48
         );
+        if (this.audioManager) {
+          this._audioWorldPos.set(this._tempPos.x, waterSurfaceY, this._tempPos.z);
+          this.garden.group.localToWorld(this._audioWorldPos);
+          this.audioManager.playWaterTouch(this._audioWorldPos, 0.52);
+        }
         this._rakeLastRipple = this.elapsed;
       }
     }
@@ -262,6 +296,11 @@ export class WaterSurfaceManager {
     const u = 0.28 + Math.random() * 0.42;
 
     this._spawnRipple(uniforms, pt.x * u, pt.z * u, 0.24);
+    if (this.audioManager) {
+      this._audioWorldPos.set(pt.x * u, pond.userData.waterY ?? -0.004, pt.z * u);
+      pond.localToWorld(this._audioWorldPos);
+      this.audioManager.playWaterAmbientDrop(this._audioWorldPos);
+    }
     this._nextAmbientTime = this.elapsed + 4.4 + Math.random() * 3.2;
   }
 

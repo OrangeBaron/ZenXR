@@ -5,10 +5,11 @@
 import * as THREE from 'three';
 
 export class IncenseManager {
-  constructor({ scene, garden, stateManager }) {
+  constructor({ scene, garden, stateManager, audioManager = null }) {
     this.scene = scene;
     this.garden = garden;
     this.stateManager = stateManager;
+    this.audioManager = audioManager;
     
     this.isIncenseLit = false;
     this.clock = new THREE.Clock();
@@ -46,10 +47,20 @@ export class IncenseManager {
     const incenseData = this.garden.incense.userData;
     if (incenseData && incenseData.glowPart) {
       incenseData.glowPart.visible = true; 
+      if (this.audioManager) {
+        incenseData.glowPart.getWorldPosition(this._tempIncensePos);
+        this.audioManager.playIncenseIgnite(this._tempIncensePos);
+        this.audioManager.setIncenseBurning(true, this._tempIncensePos);
+      }
+    } else if (this.audioManager) {
+      this.garden.incense.getWorldPosition(this._tempIncensePos);
+      this.audioManager.playIncenseIgnite(this._tempIncensePos);
+      this.audioManager.setIncenseBurning(true, this._tempIncensePos);
     }
   }
 
   _resetIncense() {
+    this.audioManager?.setIncenseBurning(false);
     if (!this.garden.incense) return;
     
     this.isIncenseLit = false;
@@ -86,6 +97,11 @@ export class IncenseManager {
       if (burnPart.scale.y > 0.01) {
         burnPart.scale.y -= dt * 0.01; 
         glowPart.position.y = 0.05 + (0.2 * burnPart.scale.y);
+
+        if (this.audioManager) {
+          glowPart.getWorldPosition(this._tempIncensePos);
+          this.audioManager.updateIncensePosition(this._tempIncensePos);
+        }
         
         // Generazione del fumo
         this.smokeTimer += dt;
@@ -112,7 +128,9 @@ export class IncenseManager {
         }
       } else {
         this.isIncenseLit = false;
+        this.garden.incense.userData.isLit = false;
         glowPart.visible = false;
+        this.audioManager?.setIncenseBurning(false);
       }
     }
 

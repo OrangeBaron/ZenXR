@@ -10,14 +10,16 @@ import { GARDEN_WIDTH, GARDEN_DEPTH } from '../utils/GardenLayout.js';
 import { disposeGraph } from '../utils/DisposeUtils.js';
 
 export class MatchInteractionManager {
-  constructor({ scene, garden, stateManager }) {
+  constructor({ scene, garden, stateManager, audioManager = null }) {
     this.scene = scene;
     this.garden = garden;
     this.stateManager = stateManager;
+    this.audioManager = audioManager;
     
     this.activeMatch = null;
     this.matchHand = null;
     this.fallingMatches = [];
+    this._igniteTimer = null;
     
     this.clock = new THREE.Clock();
     
@@ -32,6 +34,7 @@ export class MatchInteractionManager {
     this._currentVelocity = new THREE.Vector3();
     this._tempVelocity = new THREE.Vector3();
     this._tempFirePos = new THREE.Vector3();
+    this._audioPos = new THREE.Vector3();
 
     this.stateManager.onChange((event) => {
       if (event.detail?.action === 'spawn_match') {
@@ -55,9 +58,32 @@ export class MatchInteractionManager {
     this._hasLastMatchPos = false;
     this._currentVelocity.set(0, 0, 0);
     this.activeMatch.rotation.set(-Math.PI / 2, 0, 0);
+
+    // Audio sequenza fiammifero: sfregamento immediato + fiammata dopo 135 ms
+    if (this.audioManager) {
+      if (this.garden?.matchbox) {
+        this.garden.matchbox.getWorldPosition(this._audioPos);
+      } else {
+        anchor.getWorldPosition(this._audioPos);
+      }
+      this.audioManager.playMatchStrike(this._audioPos);
+
+      clearTimeout(this._igniteTimer);
+      const spawnedMatch = this.activeMatch;
+      this._igniteTimer = setTimeout(() => {
+        this._igniteTimer = null;
+        if (this.activeMatch === spawnedMatch && spawnedMatch.userData?.isLit) {
+          spawnedMatch.getWorldPosition(this._audioPos);
+          this.audioManager.playMatchIgnite(this._audioPos);
+        }
+      }, 135);
+    }
   }
 
-  _extinguishMatch() {
+  _extinguishMatch(byWave = false) {
+    clearTimeout(this._igniteTimer);
+    this._igniteTimer = null;
+
     if (!this.activeMatch || !this.activeMatch.userData.isLit) return;
     
     const data = this.activeMatch.userData;
@@ -66,6 +92,11 @@ export class MatchInteractionManager {
     
     data.woodMesh.material = data.burntWoodMat;
     data.tipMesh.material = data.burntTipMat;
+
+    if (byWave && this.audioManager) {
+      this.activeMatch.getWorldPosition(this._audioPos);
+      this.audioManager.playMatchExtinguish(this._audioPos);
+    }
   }
 
   _dropMatch() {
@@ -143,7 +174,7 @@ export class MatchInteractionManager {
         
         const speed = this._currentVelocity.length();
         if (speed > 1.5 && data.isLit) {
-          this._extinguishMatch();
+          this._extinguishMatch(true);
         }
       } else {
         this._hasLastMatchPos = true;
