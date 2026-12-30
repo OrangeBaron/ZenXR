@@ -83,7 +83,7 @@ Questo documento definisce le fasi di sviluppo iterativo per il progetto ZenXR, 
 * **Il Gong (Reset):** Generare proceduralmente un piccolo gong in metallo. Implementare la logica per rilevare le collisioni: l'utente dovrà usare il manico del rastrello per colpire il gong 3 volte, innescando così il reset del salvataggio (pulizia del giardino).
 * **L'Incenso (Timer):** Generare l'incenso e il fiammifero virtuale. Sfruttando la logica di presa appena sviluppata, l'utente afferra il fiammifero per accendere l'incenso. Questo attiverà un sistema particellare per il fumo e avvierà il consumo visivo del bastoncino che funge da timer meditativo.
 
-## Fase 9: L'Acqua e l'Ecosistema Koi (Interazioni Avanzate)
+## ✅ Fase 9: L'Acqua e l'Ecosistema Koi (Interazioni Avanzate)
 
 **Obiettivo:** Dare vita al laghetto introducendo dinamiche fluide e intelligenza artificiale per i pesci.
 
