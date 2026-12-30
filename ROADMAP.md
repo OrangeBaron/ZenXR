@@ -79,7 +79,7 @@ Questo documento definisce le fasi di sviluppo iterativo per il progetto ZenXR, 
 
 * **Il Rastrello:** Costruire proceduralmente il rastrello assemblando primitive di base (`CylinderGeometry`, `BoxGeometry`) all'interno di un `THREE.Group`.
 * **Manipolazione:** Sviluppare la logica avanzata di "Grab" per permettere all'utente di afferrare e maneggiare realisticamente il manico del rastrello nello spazio virtuale.
-* **La Sabbia (Shader):** Implementare `SandShader.js` (Frame Buffer Object) per tracciare linee dinamiche deformando le normali della sabbia in tempo reale, attivato quando i denti del rastrello toccano la superficie.
+* **La Sabbia (Shader):** Implementare `SandShader.js` (Frame Buffer Object) per tracciare linee dinamiche deformando le normali della sabbia in tempo reale, attivato quando i denti del rastrello o le rocce toccano la superficie. È possibile cancellare la sabbia con le mani.
 * **Il Gong (Reset):** Generare proceduralmente un piccolo gong in metallo. Implementare la logica per rilevare le collisioni: l'utente dovrà usare il manico del rastrello per colpire il gong 3 volte, innescando così il reset del salvataggio (pulizia del giardino).
 * **L'Incenso (Timer):** Generare l'incenso e il fiammifero virtuale. Sfruttando la logica di presa appena sviluppata, l'utente afferra il fiammifero per accendere l'incenso. Questo attiverà un sistema particellare per il fumo e avvierà il consumo visivo del bastoncino che funge da timer meditativo.
 
