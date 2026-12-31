@@ -35,6 +35,7 @@ export class AudioManager {
 
     // Master bus
     this.masterGain = null;
+    this.sfxGain = null;
     this.dryGain = null;
     this.wetGain = null;
     this.convolver = null;
@@ -52,6 +53,7 @@ export class AudioManager {
     // Parametri calibrati da misc/audiolab.html (preset Quest 3)
     this.params = {
       masterVolume: 0.82,
+      sfxVolume: 1.0,
       reverbMix: 0.22,
       rock: {
         freqBase: 1500,
@@ -182,6 +184,21 @@ export class AudioManager {
     return !!(this.ctx && this.ctx.state === 'running');
   }
 
+  /** Restituisce l'AudioContext condiviso (o null se non ancora sbloccato). */
+  getContext() {
+    return this.ctx;
+  }
+
+  /** Nodo di ingresso sul bus master condiviso per la musica (bypassa il riverbero SFX). */
+  getMusicDestination() {
+    return this.masterGain;
+  }
+
+  /** Posizione corrente dell'ascoltatore (camera XR o desktop) senza allocazioni. */
+  getListenerPosition() {
+    return this._listenerPos;
+  }
+
   onXRSessionStart() {
     this.unlock();
   }
@@ -201,6 +218,9 @@ export class AudioManager {
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.isMuted ? 0 : this.params.masterVolume;
 
+    this.sfxGain = this.ctx.createGain();
+    this.sfxGain.gain.value = this.params.sfxVolume;
+
     this.dryGain = this.ctx.createGain();
     this.dryGain.gain.value = 1 - this.params.reverbMix * 0.4;
 
@@ -219,8 +239,9 @@ export class AudioManager {
     this.compressor.attack.value = 0.004;
     this.compressor.release.value = 0.14;
 
-    this.dryGain.connect(this.masterGain);
-    this.convolver.connect(this.wetGain).connect(this.masterGain);
+    this.dryGain.connect(this.sfxGain);
+    this.convolver.connect(this.wetGain).connect(this.sfxGain);
+    this.sfxGain.connect(this.masterGain);
     this.masterGain.connect(this.compressor);
     this.compressor.connect(this.ctx.destination);
 
@@ -426,6 +447,13 @@ export class AudioManager {
     this.params.masterVolume = THREE.MathUtils.clamp(val, 0, 1);
     if (this.masterGain && !this.isMuted) {
       this.masterGain.gain.setTargetAtTime(this.params.masterVolume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  setSfxVolume(val) {
+    this.params.sfxVolume = THREE.MathUtils.clamp(val, 0, 1);
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(this.params.sfxVolume, this.ctx.currentTime, 0.03);
     }
   }
 

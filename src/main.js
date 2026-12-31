@@ -29,6 +29,7 @@ import { MatchInteractionManager } from './core/MatchInteractionManager.js';
 import { IncenseManager } from './core/IncenseManager.js';
 import { AutoSaveManager } from './core/AutoSaveManager.js';
 import { AudioManager } from './core/AudioManager.js';
+import { MusicManager, MUSIC_PRESET_LABELS } from './core/MusicManager.js';
 
 function removeBootOverlay() {
   document.getElementById('boot')?.remove();
@@ -41,6 +42,7 @@ function createDebugGUI(
   stateManager,
   sandSurfaceManager,
   audioManager,
+  musicManager,
   onResetMemory
 ) {
   const gui = new GUI({ title: 'ZenXR - Debug' });
@@ -85,6 +87,7 @@ function createDebugGUI(
   const audioFolder = gui.addFolder('Audio');
   const audioControls = {
     volume: audioManager.params.masterVolume,
+    sfx: audioManager.params.sfxVolume,
     riverbero: audioManager.params.reverbMix,
     muto: audioManager.isMuted,
   };
@@ -93,13 +96,71 @@ function createDebugGUI(
     .name('Master')
     .onChange((v) => audioManager.setMasterVolume(v));
   audioFolder
+    .add(audioControls, 'sfx', 0, 1, 0.01)
+    .name('Effetti (SFX)')
+    .onChange((v) => audioManager.setSfxVolume(v));
+  audioFolder
     .add(audioControls, 'riverbero', 0, 0.6, 0.01)
-    .name('Riverbero')
+    .name('Riverbero SFX')
     .onChange((v) => audioManager.setReverbMix(v));
   audioFolder
     .add(audioControls, 'muto')
     .name('Muto')
     .onChange((m) => audioManager.setMute(m));
+
+  const musicFolder = gui.addFolder('Musica');
+  const musicControls = {
+    attiva: musicManager.enabled,
+    preset: musicManager.currentPreset,
+    volume: musicManager.params.musicVolume,
+    padVol: musicManager.params.padVol,
+    bellVol: musicManager.params.bellVol,
+    binauralVol: musicManager.params.binauralVol,
+    bellDensity: musicManager.params.bellDensity,
+  };
+  musicFolder
+    .add(musicControls, 'attiva')
+    .name('Attiva')
+    .onChange((enabled) => {
+      audioManager.unlock();
+      musicManager.setEnabled(enabled);
+    });
+  const presetCtrl = musicFolder
+    .add(musicControls, 'preset', MUSIC_PRESET_LABELS)
+    .name('Preset');
+  musicFolder
+    .add(musicControls, 'volume', 0, 1, 0.01)
+    .name('Volume Musica')
+    .onChange((v) => musicManager.setMusicVolume(v));
+  const padVolCtrl = musicFolder
+    .add(musicControls, 'padVol', 0, 1, 0.01)
+    .name('Volume Pad')
+    .onChange((v) => musicManager.setPadVolume(v));
+  const bellVolCtrl = musicFolder
+    .add(musicControls, 'bellVol', 0, 1, 0.01)
+    .name('Volume Campane')
+    .onChange((v) => musicManager.setBellVolume(v));
+  const binauralVolCtrl = musicFolder
+    .add(musicControls, 'binauralVol', 0, 0.3, 0.01)
+    .name('Volume Binaurale')
+    .onChange((v) => musicManager.setBinauralVolume(v));
+  const bellDensityCtrl = musicFolder
+    .add(musicControls, 'bellDensity', 0.3, 3.0, 0.1)
+    .name('Densità Campane')
+    .onChange((v) => musicManager.setBellDensity(v));
+
+  presetCtrl.onChange((presetKey) => {
+    audioManager.unlock();
+    musicManager.applyPreset(presetKey);
+    musicControls.padVol = musicManager.params.padVol;
+    musicControls.bellVol = musicManager.params.bellVol;
+    musicControls.binauralVol = musicManager.params.binauralVol;
+    musicControls.bellDensity = musicManager.params.bellDensity;
+    padVolCtrl.updateDisplay();
+    bellVolCtrl.updateDisplay();
+    binauralVolCtrl.updateDisplay();
+    bellDensityCtrl.updateDisplay();
+  });
 
   const memoryFolder = gui.addFolder('Memoria');
   memoryFolder
@@ -154,6 +215,10 @@ async function bootstrap() {
     garden,
   });
 
+  const musicManager = new MusicManager({
+    audioManager,
+  });
+
   let physicsReady = false;
   startGardenPhysics = () => {
     if (physicsReady) return;
@@ -190,6 +255,7 @@ async function bootstrap() {
     stateManager,
     sandSurfaceManager,
     audioManager,
+    musicManager,
     () => {
       clearGardenState();
       window.location.reload();
@@ -348,6 +414,7 @@ async function bootstrap() {
 
     sceneManager.render();
     audioManager.update();
+    musicManager.update();
   });
 }
 
